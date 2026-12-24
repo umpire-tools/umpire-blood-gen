@@ -4,18 +4,105 @@ priv fn test_ftype(infos: Vec<FieldInfo>, name: str) -> FieldType {
     if find_field(infos, name) is .Some(fi) {
         return fi.ftype
     }
-    .Value
+    FieldType {}
 }
 
 priv fn test_ctype(conds: Vec<ConditionInfo>, name: str) -> FieldType {
     if find_condition(conds, name) is .Some(ci) {
         return ci.ctype
     }
-    .Value
+    FieldType {}
+}
+
+
+priv fn schema_error_message(json: str) -> str {
+    let res: Result<Schema, Error> = try parse_schema(json.clone())
+    match res {
+        .Ok(_) => "",
+        .Err(err) => err.message.clone(),
+    }
+}
+
+priv fn generate_error_message(
+    schema_json: str,
+    ns: str,
+    schema_name: str,
+    fields: Option<str>,
+    conds: Option<str>,
+) -> str {
+    let cfg: Config = Config {
+        namespace_name: ns.clone(),
+        schema_name: schema_name.clone(),
+        fields_name: fields.clone(),
+        conditions_name: conds.clone(),
+    }
+    let res: Result<str, Error> = try generate(schema_json, cfg)
+    match res {
+        .Ok(_) => "",
+        .Err(err) => err.message.clone(),
+    }
+}
+
+priv fn find_repo_root_for_test() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for cand in [".", "..", "../.."] {
+        if std.sys.Fs.exists("$cand/package.lock")? && std.sys.Fs.exists("$cand/package.blood")? {
+            return std.sys.Fs.resolve(cand)?
+        }
+    }
+    "."
+}
+
+priv fn run_generated_program(
+    schema_json: str,
+    cfg: Config,
+    main_src: str,
+) -> std.sys.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError, std.Malformed } {
+    let source: str = generate(schema_json.clone(), cfg.clone())?
+    let schema: Schema = parse_schema(schema_json)?
+    let use_regex: bool = schema_uses_regex(schema)
+    let repo_root: str = find_repo_root_for_test()?
+    let td = std.r#test.TempDir.with_prefix("umpire-test")?
+    defer std.r#test.TempDir.close_quiet(move td)
+    let pkg_dir: str = td.join("pkg")?
+    std.sys.Fs.make_dir_all(pkg_dir.clone())?
+    let pkg_name: str = cfg.namespace_name.clone()
+    let manifest: str = if use_regex {
+        "Package {\n    name: \"$pkg_name\"\n    entry: \"${pkg_name}.main\"\n    deps: [Dep { name: \"regex\", source: .Blood }]\n}\n"
+    } else {
+        "Package {\n    name: \"$pkg_name\"\n    entry: \"${pkg_name}.main\"\n}\n"
+    }
+    std.sys.write_text("$pkg_dir/package.blood", manifest)?
+    if use_regex {
+        let lock: str = std.sys.Fs.read_text("$repo_root/package.lock")?
+        std.sys.write_text("$pkg_dir/package.lock", lock)?
+    }
+    std.sys.write_text("$pkg_dir/generated.blood", source)?
+    std.sys.write_text("$pkg_dir/main.blood", main_src)?
+    let cmd = std.sys.command("blood")
+    std.sys.in_dir(mut cmd, pkg_dir)
+    std.sys.arg(mut cmd, "run")
+    std.sys.arg(mut cmd, "--dev")
+    std.sys.arg(mut cmd, "${pkg_name}.main")
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn assert_generated_ok(label: str, out: std.sys.Output) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !(out.status is std.sys.Exit.Code { code: 0 }) {
+        std.sys.Stdio.write_out("${label} failed:\n${out.stdout}${out.stderr}\n")?
+        assert false
+    }
+    if out.stdout.contains("FAIL") {
+        std.sys.Stdio.write_out("${label} reported failure:\n${out.stdout}${out.stderr}\n")?
+        assert false
+    }
+}
+
+priv fn join_source(lines: Vec<str>) -> str {
+    "${std.text.join(lines, "\n")}\n"
 }
 
 priv fn keyword_schema() -> str {
-    r#"{"version":1,"conditions":{"type":{"type":"boolean"},"in":{"type":"string"}},"fields":{"type":{"isEmpty":"string"},"match":{"isEmpty":"string"},"in":{"isEmpty":"string"},"ref":{"isEmpty":"string"},"from-date":{"isEmpty":"string"},"2fa":{"isEmpty":"boolean"},"foo-bar":{},"foo_bar":{}},"rules":[{"type":"enabledWhen","field":"match","when":{"op":"present","field":"from-date"},"reason":"needs $name & \"quotes\""},{"type":"oneOf","group":"match","branches":{"in":["type"],"2fa":["2fa"]}},{"type":"requires","field":"foo-bar","dependency":"type"},{"type":"fairWhen","field":"foo-bar","when":{"op":"cond","condition":"type"},"reason":"fair check"},{"type":"enabledWhen","field":"ref","when":{"op":"cond","condition":"in"},"reason":"needs in"}],"validators":{"type":{"op":"email","error":"bad $email"}}}"#
+    r#"{"version":1,"conditions":{"type":{"type":"boolean"},"in":{"type":"string"}},"fields":{"type":{"isEmpty":"string"},"match":{"isEmpty":"string"},"in":{"isEmpty":"string"},"ref":{"isEmpty":"string"},"from-date":{"isEmpty":"string"},"2fa":{"isEmpty":"boolean"},"foo-bar":{},"foo_bar":{}},"rules":[{"type":"enabledWhen","field":"match","when":{"op":"present","field":"from-date"},"reason":"needs $name & \"quotes\""},{"type":"oneOf","group":"match","branches":{"in":["type"],"2fa":["2fa"]}},{"type":"requires","field":"foo-bar","dependency":"type"},{"type":"fairWhen","field":"foo-bar","when":{"op":"cond","condition":"type"},"reason":"fair check"},{"type":"enabledWhen","field":"ref","when":{"op":"cond","condition":"in"},"reason":"needs in"},{"type":"enabledWhen","field":"foo_bar","when":{"op":"present","field":"from-date"},"reason":"foo_bar identity"}],"validators":{"type":{"op":"email","error":"bad $email"}}}"#
 }
 
 priv fn keyword_main_source() -> str {
@@ -28,8 +115,9 @@ priv fn keyword_main_source() -> str {
     b.push_line(r#"    let out_match: str = challenge("match", f, c, .None) ?? """#)
     b.push_line(r#"    let out_2fa: str = challenge("2fa", f, c, .None) ?? """#)
     b.push_line(r#"    let out_foo: str = challenge("foo-bar", f, c, .None) ?? """#)
+    b.push_line(r#"    let out_foo_ident: str = challenge("foo_bar", f, c, .None) ?? """#)
     b.push_line(r#"    let out_unknown: str = challenge("nope", f, c, .None) ?? """#)
-    b.push_line(r#"    std.sys.Stdio.write_out("---match---\n${out_match}---2fa---\n${out_2fa}---foo---\n${out_foo}---unknown---\n${out_unknown}")?"#)
+    b.push_line(r#"    std.sys.Stdio.write_out("---match---\n${out_match}---2fa---\n${out_2fa}---foo---\n${out_foo}---foo_ident---\n${out_foo_ident}---unknown---\n${out_unknown}")?"#)
     b.push_line(r#"    0"#)
     b.push_line(r#"}"#)
     b.finish()
@@ -74,29 +162,29 @@ test "string and number literals escape generator syntax" {
 test "type inference mirrors schema usage" {
     let schema: Schema = parse_schema(r#"{"version":1,"conditions":{"flag":{"type":"boolean"},"name":{"type":"string"},"count":{"type":"number"},"names":{"type":"string[]"},"counts":{"type":"number[]"}},"fields":{"s":{"isEmpty":"string"},"n":{"isEmpty":"number"},"b":{"isEmpty":"boolean"},"obj":{"isEmpty":"object"},"arr":{"isEmpty":"array"},"arrEmpty":{"isEmpty":"array"},"arrN":{"isEmpty":"array"},"arrMix":{"isEmpty":"array"},"untyped":{},"eqStr":{},"eqNum":{},"containsAny":{},"presentField":{"isEmpty":"present"},"emailField":{},"minField":{},"minLenField":{},"intField":{}},"rules":[{"type":"enabledWhen","field":"eqStr","when":{"op":"eq","field":"eqStr","value":"x"}},{"type":"enabledWhen","field":"eqNum","when":{"op":"gt","field":"eqNum","value":1}},{"type":"enabledWhen","field":"containsAny","when":{"op":"contains","field":"containsAny","value":"x"}},{"type":"enabledWhen","field":"arr","when":{"op":"contains","field":"arr","value":"x"}},{"type":"enabledWhen","field":"arrN","when":{"op":"contains","field":"arrN","value":2}},{"type":"enabledWhen","field":"arrMix","when":{"op":"contains","field":"arrMix","value":"x"}},{"type":"enabledWhen","field":"arrMix","when":{"op":"contains","field":"arrMix","value":3}},{"type":"check","field":"minLenField","op":"minLength","value":1},{"type":"check","field":"intField","op":"integer"}],"validators":{"emailField":{"op":"email"},"minField":{"op":"min","value":1}}}"#)?
     let infos: Vec<FieldInfo> = infer_fields(schema.clone())
-    assert test_ftype(infos.clone(), "s") is .Str
-    assert test_ftype(infos.clone(), "n") is .F64
-    assert test_ftype(infos.clone(), "b") is .Bool
-    assert test_ftype(infos.clone(), "obj") is .Value
-    assert test_ftype(infos.clone(), "arr") is .VecStr
-    assert test_ftype(infos.clone(), "arrEmpty") is .VecStr
-    assert test_ftype(infos.clone(), "arrN") is .VecF64
-    assert test_ftype(infos.clone(), "arrMix") is .VecValue
-    assert test_ftype(infos.clone(), "untyped") is .Value
-    assert test_ftype(infos.clone(), "eqStr") is .Str
-    assert test_ftype(infos.clone(), "eqNum") is .F64
-    assert test_ftype(infos.clone(), "containsAny") is .Value
-    assert test_ftype(infos.clone(), "presentField") is .Value
-    assert test_ftype(infos.clone(), "emailField") is .Str
-    assert test_ftype(infos.clone(), "minField") is .F64
-    assert test_ftype(infos.clone(), "minLenField") is .VecStr
-    assert test_ftype(infos.clone(), "intField") is .F64
+    assert test_ftype(infos.clone(), "s").storage is .Str
+    assert test_ftype(infos.clone(), "n").storage is .F64
+    assert test_ftype(infos.clone(), "b").storage is .Bool
+    assert test_ftype(infos.clone(), "obj").storage is .Value
+    assert test_ftype(infos.clone(), "arr").storage is .VecStr
+    assert test_ftype(infos.clone(), "arrEmpty").storage is .VecValue
+    assert test_ftype(infos.clone(), "arrN").storage is .VecF64
+    assert test_ftype(infos.clone(), "arrMix").storage is .VecValue
+    assert test_ftype(infos.clone(), "untyped").storage is .Value
+    assert test_ftype(infos.clone(), "eqStr").storage is .Str
+    assert test_ftype(infos.clone(), "eqNum").storage is .F64
+    assert test_ftype(infos.clone(), "containsAny").storage is .Value
+    assert test_ftype(infos.clone(), "presentField").storage is .Value
+    assert test_ftype(infos.clone(), "emailField").storage is .Str
+    assert test_ftype(infos.clone(), "minField").storage is .F64
+    assert test_ftype(infos.clone(), "minLenField").storage is .Value
+    assert test_ftype(infos.clone(), "intField").storage is .F64
     let conds: Vec<ConditionInfo> = infer_conditions(schema)
-    assert test_ctype(conds.clone(), "flag") is .Bool
-    assert test_ctype(conds.clone(), "name") is .Str
-    assert test_ctype(conds.clone(), "count") is .F64
-    assert test_ctype(conds.clone(), "names") is .VecStr
-    assert test_ctype(conds, "counts") is .VecF64
+    assert test_ctype(conds.clone(), "flag").storage is .Bool
+    assert test_ctype(conds.clone(), "name").storage is .Str
+    assert test_ctype(conds.clone(), "count").storage is .F64
+    assert test_ctype(conds.clone(), "names").storage is .VecStr
+    assert test_ctype(conds, "counts").storage is .VecF64
 }
 
 test "dependency cycles are rejected" {
@@ -231,6 +319,308 @@ test "keyword names compile and challenge explains rules at runtime" {
         assert out.stdout.contains("oneOf: branch conflict check")
         assert out.stdout.contains("requires type: requires type")
         assert out.stdout.contains("fairWhen: fair check")
+        assert out.stdout.contains("enabledWhen: foo_bar identity")
         assert out.stdout.contains("unknown field: nope")
+    }
+}
+
+test "malformed rule variants and missing expression values are rejected" {
+    let requires_null: str = schema_error_message(r#"{"version":1,"fields":{"a":{},"b":{}},"rules":[{"type":"requires","field":"a","dependency":null,"when":{"op":"present","field":"b"}}]}"#)
+    assert requires_null.len() > 0
+    assert requires_null.contains("dependency")
+
+    let disables_null: str = schema_error_message(r#"{"version":1,"fields":{"a":{},"b":{}},"rules":[{"type":"disables","targets":["a"],"source":null,"when":{"op":"present","field":"b"}}]}"#)
+    assert disables_null.len() > 0
+    assert disables_null.contains("source")
+
+    let eq_missing: str = schema_error_message(r#"{"version":1,"fields":{"a":{}},"rules":[{"type":"enabledWhen","field":"a","when":{"op":"eq","field":"a"}}]}"#)
+    assert eq_missing.len() > 0
+    assert eq_missing.contains("value")
+
+    let neq_missing: str = schema_error_message(r#"{"version":1,"fields":{"a":{}},"rules":[{"type":"enabledWhen","field":"a","when":{"op":"neq","field":"a"}}]}"#)
+    assert neq_missing.len() > 0
+    assert neq_missing.contains("value")
+
+    let condeq_missing: str = schema_error_message(r#"{"version":1,"conditions":{"c":{"type":"string"}},"fields":{"a":{}},"rules":[{"type":"enabledWhen","field":"a","when":{"op":"condEq","condition":"c"}}]}"#)
+    assert condeq_missing.len() > 0
+    assert condeq_missing.contains("value")
+
+    let null_ok: Schema = parse_schema(r#"{"version":1,"conditions":{"c":{"type":"string"}},"fields":{"a":{}},"rules":[{"type":"enabledWhen","field":"a","when":{"op":"eq","field":"a","value":null}},{"type":"enabledWhen","field":"a","when":{"op":"neq","field":"a","value":null}},{"type":"enabledWhen","field":"a","when":{"op":"condEq","condition":"c","value":null}}]}"#)?
+    assert null_ok.rules.len() == 3
+}
+
+test "empty field references are rejected" {
+    let eq_empty: str = schema_error_message(r#"{"version":1,"fields":{"a":{}},"rules":[{"type":"enabledWhen","field":"a","when":{"op":"eq","field":"","value":"x"}}]}"#)
+    assert eq_empty.len() > 0
+    assert eq_empty.contains("field")
+
+    let dep_empty: str = schema_error_message(r#"{"version":1,"fields":{"a":{}},"rules":[{"type":"requires","field":"a","dependency":""}]}"#)
+    assert dep_empty.len() > 0
+    assert dep_empty.contains("field")
+
+    let deps_entry_empty: str = schema_error_message(r#"{"version":1,"fields":{"a":{}},"rules":[{"type":"requires","field":"a","dependencies":[""]}]}"#)
+    assert deps_entry_empty.len() > 0
+    assert deps_entry_empty.contains("field")
+
+    let source_empty: str = schema_error_message(r#"{"version":1,"fields":{"a":{}},"rules":[{"type":"disables","targets":["a"],"source":""}]}"#)
+    assert source_empty.len() > 0
+    assert source_empty.contains("field")
+
+    let branch_empty: str = schema_error_message(r#"{"version":1,"fields":{"a":{}},"rules":[{"type":"oneOf","group":"g","branches":{"x":[""]}}]}"#)
+    assert branch_empty.len() > 0
+    assert branch_empty.contains("Unknown field")
+}
+
+test "pipe field names do not collide in dependency dedup" {
+    let schema: Schema = parse_schema(r#"{"version":1,"fields":{"a|b":{},"c":{},"a":{},"b|c":{}},"rules":[{"type":"requires","field":"c","dependency":"a|b"},{"type":"requires","field":"b|c","dependency":"a"},{"type":"requires","field":"a","dependency":"b|c"}]}"#)?
+    let res: Result<Vec<str>, Error> = try compute_topo(schema)
+    match res {
+        .Ok(_) => assert false,
+        .Err(err) => assert err.message.contains("Cycle detected"),
+    }
+}
+
+test "invalid namespaces and structure names are rejected" {
+    let base: str = r#"{"version":1,"fields":{"email":{}},"rules":[]}"#
+    assert generate_error_message(base.clone(), "", "Small", .None, .None).contains("namespace")
+    assert generate_error_message(base.clone(), "bad-ns", "Small", .None, .None).contains("namespace")
+    assert generate_error_message(base.clone(), "a..b", "Small", .None, .None).contains("namespace")
+    assert generate_error_message(base.clone(), "type", "Small", .None, .None).contains("namespace")
+    assert generate_error_message(base.clone(), "1abc", "Small", .None, .None).contains("namespace")
+    assert generate_error_message(base.clone(), "a.b_c", "Small", .None, .None) == ""
+
+    assert generate_error_message(base.clone(), "ns", "Small", .Some("Bad-Name"), .None).contains("fields name")
+    assert generate_error_message(base.clone(), "ns", "Small", .Some("type"), .None).contains("fields name")
+    assert generate_error_message(base.clone(), "ns", "Small", .Some("lowercase"), .None).contains("fields name")
+    assert generate_error_message(base.clone(), "ns", "Small", .Some("123"), .None).contains("fields name")
+    assert generate_error_message(base.clone(), "ns", "Small", .Some(""), .None).contains("fields name")
+    assert generate_error_message(base.clone(), "ns", "Small", .Some("Error"), .None).contains("collides")
+    assert generate_error_message(base.clone(), "ns", "Small", .Some("FieldStatus"), .None).contains("collides")
+    assert generate_error_message(base.clone(), "ns", "Small", .None, .Some("Bad-Conds")).contains("conditions name")
+    assert generate_error_message(base.clone(), "ns", "Small", .None, .Some("Error")).contains("collides")
+    assert generate_error_message(base.clone(), "ns", "Small", .None, .Some("FieldStatus")).contains("collides")
+    assert generate_error_message(base.clone(), "ns", "Bad-Name", .None, .None).contains("schema name")
+    assert generate_error_message(base.clone(), "ns", "type", .None, .None).contains("schema name")
+    assert generate_error_message(base.clone(), "ns", "Error", .None, .None).contains("collides")
+    assert generate_error_message(base.clone(), "ns", "FieldStatus", .None, .None).contains("collides")
+    assert generate_error_message(base.clone(), "ns", "Small", .Some("Same"), .Some("Same")).contains("differ")
+    assert generate_error_message(base.clone(), "ns", "Small", .Some("SmallAvailability"), .None).contains("collides")
+    assert generate_error_message(base.clone(), "ns", "Small", .None, .Some("SmallAvailability")).contains("collides")
+
+    assert parse_args(["-i", "x.json", "-ns", "bad-ns"]).is_err()
+    assert parse_args(["-i", "x.json", "-ns", "type"]).is_err()
+    assert parse_args(["-i", "x.json", "-ns", "ns", "--fields", "Bad-Name"]).is_err()
+    assert parse_args(["-i", "x.json", "-ns", "ns", "--fields", "Error"]).is_err()
+    assert parse_args(["-i", "x.json", "-ns", "ns", "--conditions", "FieldStatus"]).is_err()
+    assert parse_args(["-i", "x.json", "-ns", "ns", "--fields", "Same", "--conditions", "Same"]).is_err()
+    let ok_opts: Result<CliOptions, str> = parse_args(["-i", "x.json", "-ns", "a.b_c", "--fields", "Custom", "--conditions", "Conds"])
+    assert ok_opts.is_ok()
+}
+
+test "schema_uses_regex inspects nested checks without source scanning" {
+    let plain: Schema = parse_schema(r#"{"version":1,"fields":{"a":{}},"rules":[{"type":"enabledWhen","field":"a","when":{"op":"present","field":"a"}}]}"#)?
+    assert !schema_uses_regex(plain)
+    let nested: Schema = parse_schema(r#"{"version":1,"fields":{"a":{},"b":{}},"rules":[{"type":"anyOf","rules":[{"type":"enabledWhen","field":"a","when":{"op":"check","field":"a","check":{"op":"matches","pattern":"^a$"}}},{"type":"enabledWhen","field":"a","when":{"op":"present","field":"b"}}]}]}"#)?
+    assert schema_uses_regex(nested)
+    let validated: Schema = parse_schema(r#"{"version":1,"fields":{"a":{}},"rules":[],"validators":{"a":{"op":"matches","pattern":"^x$"}}}"#)?
+    assert schema_uses_regex(validated)
+}
+
+test "nested and duplicate-group oneOf rules resolve independently" {
+    let schema: str = r#"{"version":1,"fields":{"a":{},"b":{},"c":{},"d":{},"e":{},"f":{},"stop":{}},"rules":[{"type":"oneOf","group":"route","branches":{"left":["a"],"right":["b"]}},{"type":"oneOf","group":"route","branches":{"top":["c"],"bottom":["d"]}},{"type":"anyOf","rules":[{"type":"oneOf","group":"nested","branches":{"x":["e"],"y":["f"]}},{"type":"disables","targets":["e","f"],"when":{"op":"present","field":"stop"},"reason":"stop blocks"}]}]}"#
+    let cfg: Config = Config { namespace_name: "oneofpkg", schema_name: "OneOfCheck", fields_name: .None, conditions_name: .None }
+    let src: str = generate(schema.clone(), cfg.clone())?
+    assert src.contains("pub active_route: Option<str>")
+    assert src.contains("pub active_route_2: Option<str>")
+    assert src.contains("pub active_nested: Option<str>")
+    let main_src: str = join_source([
+r#"namespace oneofpkg"#
+r#""#
+r#"pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, Error } {"#
+r#"    let f1: OneOfCheckFields = OneOfCheckFields.from_json_object(std.json.Value.parse("{\"a\":\"x\",\"b\":\"y\",\"stop\":\"now\"}") ?? .Null)"#
+r#"    let c1: OneOfCheckConditions = OneOfCheckConditions.default()"#
+r#"    let av1: OneOfCheckAvailability = check(f1, c1, .None)?"#
+r#"    if !av1.a.enabled { std.sys.Stdio.write_out("FAIL nested-a\n")?; return 1 }"#
+r#"    if av1.b.enabled { std.sys.Stdio.write_out("FAIL nested-b-enabled\n")?; return 1 }"#
+r#"    let br1: str = av1.b.reason ?? """#
+r#"    if !br1.contains("conflicts with left strategy") { std.sys.Stdio.write_out("FAIL nested-b-reason: ${br1}\n")?; return 1 }"#
+r#"    let f2: OneOfCheckFields = OneOfCheckFields.from_json_object(std.json.Value.parse("{\"c\":\"x\",\"d\":\"y\"}") ?? .Null)"#
+r#"    let c2: OneOfCheckConditions = OneOfCheckConditions.default()"#
+r#"    let av2: OneOfCheckAvailability = check(f2, c2, .None)?"#
+r#"    if !av2.c.enabled { std.sys.Stdio.write_out("FAIL dup-c\n")?; return 1 }"#
+r#"    if av2.d.enabled { std.sys.Stdio.write_out("FAIL dup-d-enabled\n")?; return 1 }"#
+r#"    let br2: str = av2.d.reason ?? """#
+r#"    if !br2.contains("conflicts with top strategy") { std.sys.Stdio.write_out("FAIL dup-d-reason: ${br2}\n")?; return 1 }"#
+r#"    let f3: OneOfCheckFields = OneOfCheckFields.from_json_object(std.json.Value.parse("{\"e\":\"x\",\"f\":\"y\",\"stop\":\"now\"}") ?? .Null)"#
+r#"    let c3: OneOfCheckConditions = OneOfCheckConditions.default()"#
+r#"    let av3: OneOfCheckAvailability = check(f3, c3, .None)?"#
+r#"    if !av3.e.enabled { std.sys.Stdio.write_out("FAIL n2-e\n")?; return 1 }"#
+r#"    if av3.f.enabled { std.sys.Stdio.write_out("FAIL n2-f-enabled\n")?; return 1 }"#
+r#"    let br3: str = av3.f.reason ?? """#
+r#"    if !br3.contains("conflicts with x strategy") { std.sys.Stdio.write_out("FAIL n2-f-reason: ${br3}\n")?; return 1 }"#
+r#"    std.sys.Stdio.write_out("PASS\n")?"#
+r#"    0"#
+r#"}"#,
+    ])
+    provide { std.sys.Host } {
+        let out: std.sys.Output = run_generated_program(schema, cfg, main_src)?
+        assert_generated_ok("oneOf regression", out)?
+    }
+}
+
+test "ambiguous minLength and array field types preserve runtime values" {
+    let schema: str = r#"{"version":1,"fields":{"minText":{},"maxText":{},"unconstrained":{"isEmpty":"array"},"mixed":{"isEmpty":"array"},"mixedGate":{},"mixedNumGate":{}},"rules":[{"type":"check","field":"minText","op":"minLength","value":2,"reason":"min two"},{"type":"check","field":"maxText","op":"maxLength","value":2,"reason":"max two"},{"type":"enabledWhen","field":"mixedGate","when":{"op":"contains","field":"mixed","value":"x"},"reason":"needs x"},{"type":"enabledWhen","field":"mixedNumGate","when":{"op":"contains","field":"mixed","value":3},"reason":"needs 3"}]}"#
+    let cfg: Config = Config { namespace_name: "inferpkg", schema_name: "InferCheck", fields_name: .None, conditions_name: .None }
+    let src: str = generate(schema.clone(), cfg.clone())?
+    assert src.contains("pub min_text: Option<std.json.Value>")
+    assert src.contains("pub max_text: Option<std.json.Value>")
+    assert src.contains("pub unconstrained: Option<Vec<std.json.Value>>")
+    assert src.contains("pub mixed: Option<Vec<std.json.Value>>")
+    let main_src: str = join_source([
+r#"namespace inferpkg"#
+r#""#
+r#"pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, Error } {"#
+r#"    let f1: InferCheckFields = InferCheckFields.from_json_object(std.json.Value.parse("{\"minText\":\"a\"}") ?? .Null)"#
+r#"    let c1: InferCheckConditions = InferCheckConditions.default()"#
+r#"    let av1: InferCheckAvailability = check(f1, c1, .None)?"#
+r#"    if av1.min_text.fair { std.sys.Stdio.write_out("FAIL min-short-string-fair\n")?; return 1 }"#
+r#"    let mr1: str = av1.min_text.reason ?? """#
+r#"    if !mr1.contains("min two") { std.sys.Stdio.write_out("FAIL min-short-string-reason: ${mr1}\n")?; return 1 }"#
+r#"    let f2: InferCheckFields = InferCheckFields.from_json_object(std.json.Value.parse("{\"minText\":[\"a\",\"b\"],\"maxText\":\"ab\"}") ?? .Null)"#
+r#"    let c2: InferCheckConditions = InferCheckConditions.default()"#
+r#"    let av2: InferCheckAvailability = check(f2, c2, .None)?"#
+r#"    if !av2.min_text.fair || !av2.max_text.fair { std.sys.Stdio.write_out("FAIL minmax-valid\n")?; return 1 }"#
+r#"    let f3: InferCheckFields = InferCheckFields.from_json_object(std.json.Value.parse("{\"maxText\":\"abc\"}") ?? .Null)"#
+r#"    let c3: InferCheckConditions = InferCheckConditions.default()"#
+r#"    let av3: InferCheckAvailability = check(f3, c3, .None)?"#
+r#"    if av3.max_text.fair { std.sys.Stdio.write_out("FAIL max-string-fair\n")?; return 1 }"#
+r#"    let mr3: str = av3.max_text.reason ?? """#
+r#"    if !mr3.contains("max two") { std.sys.Stdio.write_out("FAIL max-string-reason: ${mr3}\n")?; return 1 }"#
+r#"    let f4: InferCheckFields = InferCheckFields.from_json_object(std.json.Value.parse("{\"minText\":[\"a\"],\"maxText\":[\"a\",\"b\",\"c\"]}") ?? .Null)"#
+r#"    let c4: InferCheckConditions = InferCheckConditions.default()"#
+r#"    let av4: InferCheckAvailability = check(f4, c4, .None)?"#
+r#"    if av4.min_text.fair || av4.max_text.fair { std.sys.Stdio.write_out("FAIL array-length-fair\n")?; return 1 }"#
+r#"    let f5: InferCheckFields = InferCheckFields.from_json_object(std.json.Value.parse("{\"unconstrained\":[1,2,\"x\"]}") ?? .Null)"#
+r#"    let c5: InferCheckConditions = InferCheckConditions.default()"#
+r#"    let av5: InferCheckAvailability = check(f5, c5, .None)?"#
+r#"    if !av5.unconstrained.satisfied { std.sys.Stdio.write_out("FAIL unconstrained-numbers\n")?; return 1 }"#
+r#"    let f6: InferCheckFields = InferCheckFields.from_json_object(std.json.Value.parse("{\"unconstrained\":[]}") ?? .Null)"#
+r#"    let c6: InferCheckConditions = InferCheckConditions.default()"#
+r#"    let av6: InferCheckAvailability = check(f6, c6, .None)?"#
+r#"    if av6.unconstrained.satisfied { std.sys.Stdio.write_out("FAIL unconstrained-empty\n")?; return 1 }"#
+r#"    let f7: InferCheckFields = InferCheckFields.from_json_object(std.json.Value.parse("{\"mixed\":[1,\"x\",true]}") ?? .Null)"#
+r#"    let c7: InferCheckConditions = InferCheckConditions.default()"#
+r#"    let av7: InferCheckAvailability = check(f7, c7, .None)?"#
+r#"    if !av7.mixed.satisfied || !av7.mixed_gate.enabled || av7.mixed_num_gate.enabled { std.sys.Stdio.write_out("FAIL mixed-gates\n")?; return 1 }"#
+r#"    let f8: InferCheckFields = InferCheckFields.from_json_object(std.json.Value.parse("{\"mixed\":[3]}") ?? .Null)"#
+r#"    let c8: InferCheckConditions = InferCheckConditions.default()"#
+r#"    let av8: InferCheckAvailability = check(f8, c8, .None)?"#
+r#"    if !av8.mixed.satisfied || av8.mixed_gate.enabled || !av8.mixed_num_gate.enabled { std.sys.Stdio.write_out("FAIL mixed-num-gates\n")?; return 1 }"#
+r#"    std.sys.Stdio.write_out("PASS\n")?"#
+r#"    0"#
+r#"}"#,
+    ])
+    provide { std.sys.Host } {
+        let out: std.sys.Output = run_generated_program(schema, cfg, main_src)?
+        assert_generated_ok("inference regression", out)?
+    }
+}
+
+test "generated url check rejects malformed urls" {
+    let schema: str = r#"{"version":1,"fields":{"link":{}},"rules":[],"validators":{"link":{"op":"url"}}}"#
+    let cfg: Config = Config { namespace_name: "urlpkg", schema_name: "UrlCheck", fields_name: .None, conditions_name: .None }
+    let main_src: str = join_source([
+r#"namespace urlpkg"#
+r#""#
+r#"priv fn link_valid(raw: str) -> bool fails { Error } {"#
+r#"    let f: UrlCheckFields = UrlCheckFields.from_json_object(std.json.Value.parse("{\"link\":${raw}}") ?? .Null)"#
+r#"    let c: UrlCheckConditions = UrlCheckConditions.default()"#
+r#"    let av: UrlCheckAvailability = check(f, c, .None)?"#
+r#"    match av.link.valid { .Some(v) => v, .None => false }"#
+r#"}"#
+r#""#
+r#"pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, Error } {"#
+r#"    if link_valid("\"http:/x\"")? { std.sys.Stdio.write_out("FAIL http-single-slash\n")?; return 1 }"#
+r#"    if link_valid("\"http://bad host\"")? { std.sys.Stdio.write_out("FAIL bad-host\n")?; return 1 }"#
+r#"    if !link_valid("\"https://example.com/path\"")? { std.sys.Stdio.write_out("FAIL valid-url\n")?; return 1 }"#
+r#"    if link_valid("\"not-a-url\"")? { std.sys.Stdio.write_out("FAIL no-scheme\n")?; return 1 }"#
+r#"    std.sys.Stdio.write_out("PASS\n")?"#
+r#"    0"#
+r#"}"#,
+    ])
+    provide { std.sys.Host } {
+        let out: std.sys.Output = run_generated_program(schema, cfg, main_src)?
+        assert_generated_ok("url regression", out)?
+    }
+}
+
+test "literal escaping and regex anchors round-trip through generated Blood" {
+    let schema: str = r#"{"version":1,"fields":{"gate":{},"note":{},"code":{}},"rules":[{"type":"enabledWhen","field":"gate","when":{"op":"eq","field":"note","value":"never"},"reason":"need ${expr} and $name with $$, backslash \\, quote \", and newline\nsecond"},{"type":"check","field":"code","op":"matches","pattern":"^[a-z]+$","reason":"must be lowercase"}],"validators":{"note":{"op":"maxLength","value":5,"error":"bad $note ${len} $$ \\ \"quote\"\nend"}}}"#
+    let cfg: Config = Config { namespace_name: "litpkg", schema_name: "LitCheck", fields_name: .None, conditions_name: .None }
+    let main_src: str = join_source([
+r#"namespace litpkg"#
+r#""#
+r#"pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, Error } {"#
+r#"    let f: LitCheckFields = LitCheckFields.from_json_object(std.json.Value.parse("{\"note\":\"toolong\",\"code\":\"abc\"}") ?? .Null)"#
+r#"    let c: LitCheckConditions = LitCheckConditions.default()"#
+r#"    let av: LitCheckAvailability = check(f, c, .None)?"#
+r#"    let r: str = av.gate.reason ?? """#
+r#"    if !r.contains("$${expr}") { std.sys.Stdio.write_out("FAIL reason-expr\n")?; return 1 }"#
+r#"    if !r.contains("$$name") { std.sys.Stdio.write_out("FAIL reason-name\n")?; return 1 }"#
+r#"    if !r.contains("$$$$") { std.sys.Stdio.write_out("FAIL reason-dollar\n")?; return 1 }"#
+r#"    if !r.contains("\\") { std.sys.Stdio.write_out("FAIL reason-backslash\n")?; return 1 }"#
+r#"    if !r.contains("\"") { std.sys.Stdio.write_out("FAIL reason-quote\n")?; return 1 }"#
+r#"    if !r.contains("\n") { std.sys.Stdio.write_out("FAIL reason-newline\n")?; return 1 }"#
+r#"    let er: str = av.note.error ?? """#
+r#"    if !er.contains("$$note") || !er.contains("$${len}") || !er.contains("$$$$") || !er.contains("\\") || !er.contains("\"") || !er.contains("\n") {"#
+r#"        std.sys.Stdio.write_out("FAIL error-escaping: ${er}\n")?;"#
+r#"        return 1"#
+r#"    }"#
+r#"    match av.note.valid {"#
+r#"        .Some(false) => (),"#
+r#"        _ => { std.sys.Stdio.write_out("FAIL note-valid\n")?; return 1 },"#
+r#"    }"#
+r#"    if !av.code.fair { std.sys.Stdio.write_out("FAIL code-anchor-valid\n")?; return 1 }"#
+r#"    let ch: str = challenge("gate", f, c, .None)?"#
+r#"    if !ch.contains("$${expr}") || !ch.contains("\\") || !ch.contains("\"") { std.sys.Stdio.write_out("FAIL challenge-escaping\n")?; return 1 }"#
+r#"    let fbad: LitCheckFields = LitCheckFields.from_json_object(std.json.Value.parse("{\"code\":\"abc1\"}") ?? .Null)"#
+r#"    let cbad: LitCheckConditions = LitCheckConditions.default()"#
+r#"    let avbad: LitCheckAvailability = check(fbad, cbad, .None)?"#
+r#"    if avbad.code.fair { std.sys.Stdio.write_out("FAIL code-anchor-invalid\n")?; return 1 }"#
+r#"    std.sys.Stdio.write_out("PASS\n")?"#
+r#"    0"#
+r#"}"#,
+    ])
+    provide { std.sys.Host } {
+        let out: std.sys.Output = run_generated_program(schema, cfg, main_src)?
+        assert_generated_ok("literal regex regression", out)?
+    }
+}
+
+test "non-ascii minLength and maxLength measure utf-8 bytes like umpire-go" {
+    // Umpire and umpire-go both measure string length in UTF-8 bytes (Go len(s), Blood s.len()).
+    let schema: str = r#"{"version":1,"fields":{"minBytes":{"isEmpty":"string"},"maxBytes":{"isEmpty":"string"}},"rules":[],"validators":{"minBytes":{"op":"minLength","value":2,"error":"too short"},"maxBytes":{"op":"maxLength","value":2,"error":"too long"}}}"#
+    let cfg: Config = Config { namespace_name: "utf8pkg", schema_name: "Utf8Check", fields_name: .None, conditions_name: .None }
+    let main_src: str = join_source([
+r#"namespace utf8pkg"#
+r#""#
+r#"pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, Error } {"#
+r#"    let f1: Utf8CheckFields = Utf8CheckFields.from_json_object(std.json.Value.parse("{\"minBytes\":\"é\",\"maxBytes\":\"é\"}") ?? .Null)"#
+r#"    let c1: Utf8CheckConditions = Utf8CheckConditions.default()"#
+r#"    let av1: Utf8CheckAvailability = check(f1, c1, .None)?"#
+r#"    match av1.min_bytes.valid { .Some(true) => (), _ => { std.sys.Stdio.write_out("FAIL utf8-min-two-bytes\n")?; return 1 } }"#
+r#"    match av1.max_bytes.valid { .Some(true) => (), _ => { std.sys.Stdio.write_out("FAIL utf8-max-two-bytes\n")?; return 1 } }"#
+r#"    let f2: Utf8CheckFields = Utf8CheckFields.from_json_object(std.json.Value.parse("{\"minBytes\":\"a\",\"maxBytes\":\"€\"}") ?? .Null)"#
+r#"    let c2: Utf8CheckConditions = Utf8CheckConditions.default()"#
+r#"    let av2: Utf8CheckAvailability = check(f2, c2, .None)?"#
+r#"    match av2.min_bytes.valid { .Some(false) => (), _ => { std.sys.Stdio.write_out("FAIL utf8-min-short\n")?; return 1 } }"#
+r#"    match av2.max_bytes.valid { .Some(false) => (), _ => { std.sys.Stdio.write_out("FAIL utf8-max-three-bytes\n")?; return 1 } }"#
+r#"    std.sys.Stdio.write_out("PASS\n")?"#
+r#"    0"#
+r#"}"#,
+    ])
+    provide { std.sys.Host } {
+        let out: std.sys.Output = run_generated_program(schema, cfg, main_src)?
+        assert_generated_ok("utf8 length regression", out)?
     }
 }

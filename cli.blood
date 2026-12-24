@@ -157,6 +157,9 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
     if ns.len() == 0 {
         return .Err("missing required flag: -ns (--namespace / -pkg)")
     }
+    if !valid_namespace(ns.clone()) {
+        return .Err("invalid namespace \"$ns\": expected dot-separated Blood identifiers")
+    }
     let stem: str = strip_known_suffix(base_name(input_path.clone()))
     let schema_name: str = if stem.len() > 0 { safe_type(stem.clone()) } else { "Schema" }
     let snake_stem: str = if stem.len() > 0 {
@@ -165,15 +168,37 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
     } else {
         "schema"
     }
-    let fields_name: str = if fields_override is .Some(f) && f.len() > 0 {
+    let fields_name: str = if fields_override is .Some(f) {
+        if !valid_type_identifier(f.clone()) {
+            return .Err("invalid fields name \"$f\": expected a Blood type identifier")
+        }
+        if f == "Error" || f == "FieldStatus" {
+            return .Err("fields name \"$f\" collides with a generated declaration")
+        }
         f
     } else {
         "${schema_name}Fields"
     }
-    let conditions_name: str = if conditions_override is .Some(c) && c.len() > 0 {
+    let conditions_name: str = if conditions_override is .Some(c) {
+        if !valid_type_identifier(c.clone()) {
+            return .Err("invalid conditions name \"$c\": expected a Blood type identifier")
+        }
+        if c == "Error" || c == "FieldStatus" {
+            return .Err("conditions name \"$c\" collides with a generated declaration")
+        }
         c
     } else {
         "${schema_name}Conditions"
+    }
+    if fields_name == conditions_name {
+        return .Err("fields and conditions names must differ (both \"$fields_name\")")
+    }
+    let avail_name: str = "${schema_name}Availability"
+    if fields_name == avail_name {
+        return .Err("fields name \"$fields_name\" collides with the generated availability declaration")
+    }
+    if conditions_name == avail_name {
+        return .Err("conditions name \"$conditions_name\" collides with the generated availability declaration")
     }
     .Ok(CliOptions {
         input_path: input_path,

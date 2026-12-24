@@ -41,7 +41,7 @@ pub fn emit_check_value_expr(
     mut needs: Needs,
 ) -> str {
     let op: str = spec.op.clone()
-    if ftype is .Str {
+    if ftype.storage is .Str {
         if op == "email" {
             needs.check_email = true
             return "u_valid_email($v)"
@@ -64,7 +64,7 @@ pub fn emit_check_value_expr(
         }
         return "false"
     }
-    if ftype is .F64 {
+    if ftype.storage is .F64 {
         if op == "min" {
             needs.check_min = true
             return "u_valid_min($v, ${number_literal(spec.value)})"
@@ -88,7 +88,7 @@ pub fn emit_check_value_expr(
         }
         return "false"
     }
-    if ftype is .Bool {
+    if ftype.storage is .Bool {
         if op == "minLength" {
             if -1.0 >= spec.value {
                 return "true"
@@ -96,7 +96,7 @@ pub fn emit_check_value_expr(
         }
         return "false"
     }
-    if ftype is .VecStr || ftype is .VecF64 || ftype is .VecValue {
+    if ftype.storage is .VecStr || ftype.storage is .VecF64 || ftype.storage is .VecValue {
         if op == "minLength" {
             needs.check_len_ge = true
             return "u_len_ge($v.len(), ${number_literal(spec.value)})"
@@ -156,13 +156,13 @@ pub fn emit_check_option_expr(
     mut needs: Needs,
 ) -> str {
     let var: str = "u_s"
-    if ftype is .F64 {
+    if ftype.storage is .F64 {
         var = "u_n"
-    } else if ftype is .Bool {
+    } else if ftype.storage is .Bool {
         var = "u_b"
-    } else if ftype is .VecStr || ftype is .VecF64 || ftype is .VecValue {
+    } else if ftype.storage is .VecStr || ftype.storage is .VecF64 || ftype.storage is .VecValue {
         var = "u_xs"
-    } else if ftype is .Value {
+    } else if ftype.storage is .Value {
         var = "u_v"
     }
     let body: str = emit_check_value_expr(ftype, var.clone(), spec, mut needs)
@@ -361,87 +361,75 @@ priv fn emit_url_helper(mut out: Code) {
     out.indent -= 1
     out.line("}")
     out.line("")
-    out.line("priv fn u_scheme_lower_eq(s: str, start: u64, end: u64, want: str) -> bool {")
-    out.indent += 1
-    out.line("if end - start != want.len() { return false }")
-    out.line("for i in 0..want.len() {")
-    out.indent += 1
-    out.line("if std.text.ascii_lower(s.byte(start + i)) != want.byte(i) { return false }")
-    out.indent -= 1
-    out.line("}")
-    out.line("true")
-    out.indent -= 1
-    out.line("}")
-    out.line("")
-    out.line("priv fn u_valid_url(s: str) -> bool {")
+    out.line("priv fn u_url_has_scheme(s: str) -> bool {")
     out.indent += 1
     out.line("if s.len() == 0 { return false }")
-    out.line("let colon: i64 = -1")
-    out.line("for i in 0..s.len() {")
+    out.line("if !u_is_alpha(s.byte(0)) { return false }")
+    out.line("for i in 1..s.len() {")
     out.indent += 1
     out.line("let c: u8 = s.byte(i)")
     out.line("if c == ':' {")
+    out.indent += 1
+    out.line("return true")
+    out.indent -= 1
+    out.line("}")
+    out.line("if !u_scheme_char(c) { return false }")
+    out.indent -= 1
+    out.line("}")
+    out.line("false")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_url_scheme_special(scheme: str) -> bool {")
+    out.indent += 1
+    out.line("scheme == \"http\"")
+    out.line("    || scheme == \"https\"")
+    out.line("    || scheme == \"ws\"")
+    out.line("    || scheme == \"wss\"")
+    out.line("    || scheme == \"ftp\"")
+    out.line("    || scheme == \"file\"")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_url_has_authority(s: str) -> bool {")
+    out.indent += 1
+    out.line("let colon: i64 = -1")
+    out.line("for i in 0..s.len() {")
+    out.indent += 1
+    out.line("if s.byte(i) == ':' {")
     out.indent += 1
     out.line("colon = i.to_i64()")
     out.line("break")
     out.indent -= 1
     out.line("}")
-    out.line("if i == 0 {")
-    out.indent += 1
-    out.line("if !u_is_alpha(c) { return false }")
-    out.indent -= 1
-    out.line("} else {")
-    out.indent += 1
-    out.line("if !u_scheme_char(c) { return false }")
-    out.indent -= 1
-    out.line("}")
     out.indent -= 1
     out.line("}")
     out.line("if colon < 0 { return false }")
-    out.line("let cidx: u64 = colon.to_u64()")
-    out.line("if cidx == 0 { return false }")
-    out.line("let special: bool = u_scheme_lower_eq(s, 0, cidx, \"http\")")
-    out.line("    || u_scheme_lower_eq(s, 0, cidx, \"https\")")
-    out.line("    || u_scheme_lower_eq(s, 0, cidx, \"ws\")")
-    out.line("    || u_scheme_lower_eq(s, 0, cidx, \"wss\")")
-    out.line("    || u_scheme_lower_eq(s, 0, cidx, \"ftp\")")
-    out.line("    || u_scheme_lower_eq(s, 0, cidx, \"file\")")
-    out.line("let rest_start: u64 = cidx + 1")
-    out.line("if rest_start >= s.len() {")
-    out.indent += 1
-    out.line("return !special")
+    out.line("let after: u64 = colon.to_u64() + 1")
+    out.line("if after + 1 >= s.len() { return false }")
+    out.line("s.byte(after) == '/' && s.byte(after + 1) == '/'")
     out.indent -= 1
     out.line("}")
-    out.line("if s.byte(rest_start) == '/' && rest_start + 1 < s.len() && s.byte(rest_start + 1) == '/' {")
+    out.line("")
+    out.line("priv fn u_valid_url(s: str) -> bool {")
     out.indent += 1
-    out.line("let auth_start: u64 = rest_start + 2")
-    out.line("let auth_end: u64 = s.len()")
-    out.line("for i in auth_start..s.len() {")
+    out.line("if !u_url_has_scheme(s) { return false }")
+    out.line("match (try std.url.parse(s)) {")
     out.indent += 1
-    out.line("let c: u8 = s.byte(i)")
-    out.line("if c == '/' || c == '?' || c == '#' {")
+    out.line(".Ok(u) => {")
     out.indent += 1
-    out.line("auth_end = i")
-    out.line("break")
-    out.indent -= 1
-    out.line("}")
-    out.indent -= 1
-    out.line("}")
-    out.line("let host_start: u64 = auth_start")
-    out.line("for i in auth_start..auth_end {")
+    out.line("if u_url_scheme_special(u.scheme) {")
     out.indent += 1
-    out.line("if s.byte(i) == '@' {")
-    out.indent += 1
-    out.line("host_start = i + 1")
-    out.indent -= 1
-    out.line("}")
-    out.indent -= 1
-    out.line("}")
-    out.line("if special && host_start >= auth_end { return false }")
-    out.line("return true")
+    out.line("if u.host.len() == 0 { return false }")
+    out.line("if !u_url_has_authority(s) { return false }")
     out.indent -= 1
     out.line("}")
     out.line("true")
+    out.indent -= 1
+    out.line("}")
+    out.line(".Err(std.Malformed { .. }) => false,")
+    out.indent -= 1
+    out.line("}")
     out.indent -= 1
     out.line("}")
 }

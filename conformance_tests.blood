@@ -18,6 +18,20 @@ priv fn conf_string_field(obj: std.json.Value, key: str) -> str {
     ""
 }
 
+priv fn conf_number_field(obj: std.json.Value, key: str) -> Option<f64> {
+    if conf_value_field(obj, key) is .Some(v) {
+        return v.as_f64()
+    }
+    .None
+}
+
+priv fn conf_version_is_one(obj: std.json.Value) -> bool {
+    match conf_number_field(obj, "fixtureVersion") {
+        .Some(n) => n == 1.0,
+        .None => false,
+    }
+}
+
 priv fn conf_find_repo_root() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     for cand in [".", "..", "../.."] {
         if std.sys.Fs.exists("$cand/package.lock")? && std.sys.Fs.exists("$cand/package.blood")? {
@@ -285,7 +299,7 @@ priv fn run_positive_fixture(
         fields_name: .None,
         conditions_name: .None,
     }
-    let gen_res: Result<str, Error> = try generate(schema_json, cfg)
+    let gen_res: Result<str, Error> = try generate(schema_json.clone(), cfg)
     if gen_res is .Err(err) {
         return .Some("FAIL $id: generate failed: ${err.message}")
     }
@@ -296,7 +310,11 @@ priv fn run_positive_fixture(
     let fields_name: str = "${schema_name}Fields"
     let cond_name: str = "${schema_name}Conditions"
     let avail_name: str = "${schema_name}Availability"
-    let use_regex: bool = source.contains("regex.")
+    let parsed: Result<Schema, Error> = try parse_schema(schema_json.clone())
+    let use_regex: bool = match parsed {
+        .Ok(schema) => schema_uses_regex(schema),
+        .Err(_) => false,
+    }
     let mut_main: str = substitute_template(positive_main_template(), fields_name, cond_name, avail_name)
     mut_main = std.text.replace(mut_main, "__PATH_LIT__", str_literal(fixture_path.clone()))
     mut_main = std.text.replace(mut_main, "__FIXTURE_ID__", id.clone())
@@ -329,16 +347,18 @@ priv fn run_evaluate_failure(
         fields_name: .None,
         conditions_name: .None,
     }
-    let gen_res: Result<str, Error> = try generate(schema_json, cfg)
+    let gen_res: Result<str, Error> = try generate(schema_json.clone(), cfg)
     if gen_res is .Err(err) {
-        if err.message.contains(includes.clone()) {
-            return .None
-        }
-        return .Some("FAIL $fixture_id/$fid: generate error \"${err.message}\" does not contain \"$includes\"")
+        return .Some("FAIL $fixture_id/$fid: generate failed before evaluate phase: ${err.message}")
     }
     let source: str = match gen_res {
         .Ok(s) => s,
         .Err(_) => "",
+    }
+    let parsed: Result<Schema, Error> = try parse_schema(schema_json.clone())
+    let use_regex: bool = match parsed {
+        .Ok(schema) => schema_uses_regex(schema),
+        .Err(_) => false,
     }
     let values_json: str = if conf_value_field(failure.clone(), "values") is .Some(v) {
         std.json.Value.encode(v)
@@ -362,7 +382,7 @@ priv fn run_evaluate_failure(
     let td = std.r#test.TempDir.with_prefix("umpire-eval")?
     defer std.r#test.TempDir.close_quiet(move td)
     let pkg_dir: str = td.join("pkg")?
-    write_fixture_package(pkg_dir.clone(), source.clone(), mut_main, false, repo_root)?
+    write_fixture_package(pkg_dir.clone(), source.clone(), mut_main, use_regex, repo_root)?
     let out: std.sys.Output = run_fixture_package(pkg_dir)?
     if output_is_ok(out.clone()) {
         .None
@@ -403,6 +423,9 @@ test "umpire-spec v1.2.0 conformance" {
         let index_text: str = std.sys.Fs.read_text("$base/index.json")?
         let index_val: std.json.Value = std.json.Value.parse(index_text)?
         let fails: Vec<str> = []
+        if !conf_version_is_one(index_val.clone()) {
+            fails.push("FAIL conformance index: fixtureVersion must be 1")
+        }
         let positive_fixtures: u64 = 0
         let positive_passed: u64 = 0
         let positive_cases: u64 = 0
@@ -413,12 +436,21 @@ test "umpire-spec v1.2.0 conformance" {
                 for i in 0..fview.len() {
                     let entry: std.json.Value = fview[i].clone()
                     positive_fixtures += 1
+                    let fixture_id: str = conf_string_field(entry.clone(), "id")
                     let fixture_text: str = std.sys.Fs.read_text(std.path.join(base, conf_string_field(entry.clone(), "path")))?
                     let fixture_val: std.json.Value = std.json.Value.parse(fixture_text)?
-                    let case_count: u64 = if conf_value_field(fixture_val, "cases") is .Some(cv) {
-                        cv.len()
+                    if !conf_version_is_one(fixture_val.clone()) {
+                        fails.push("FAIL fixture $fixture_id: fixtureVersion must be 1")
+                    }
+                    let case_count: u64 = 0
+                    if conf_value_field(fixture_val.clone(), "cases") is .Some(cv) {
+                        if cv is .List { items: citems } {
+                            case_count = citems.len()
+                        } else {
+                            fails.push("FAIL fixture $fixture_id: cases must be an array")
+                        }
                     } else {
-                        0
+                        fails.push("FAIL fixture $fixture_id: cases must be an array")
                     }
                     positive_cases += case_count
                     let detail: Option<str> = run_positive_fixture(base, repo_root, entry)?
@@ -429,7 +461,11 @@ test "umpire-spec v1.2.0 conformance" {
                         positive_cases_passed += case_count
                     }
                 }
+            } else {
+                fails.push("FAIL conformance index: fixtures must be an array")
             }
+        } else {
+            fails.push("FAIL conformance index: fixtures must be an array")
         }
         let failure_cases: u64 = 0
         let failure_passed: u64 = 0
@@ -441,17 +477,23 @@ test "umpire-spec v1.2.0 conformance" {
                     let fixture_id: str = conf_string_field(fentry.clone(), "id")
                     let failure_text: str = std.sys.Fs.read_text(std.path.join(base, conf_string_field(fentry.clone(), "path")))?
                     let failure_val: std.json.Value = std.json.Value.parse(failure_text)?
-                    if conf_value_field(failure_val, "failures") is .Some(flv) {
+                    if !conf_version_is_one(failure_val.clone()) {
+                        fails.push("FAIL failure fixture $fixture_id: fixtureVersion must be 1")
+                    }
+                    if conf_value_field(failure_val.clone(), "failures") is .Some(flv) {
                         if flv is .List { items: fl_items } {
                             let flview = fl_items.view_of()
                             for j in 0..flview.len() {
                                 let failure: std.json.Value = flview[j].clone()
                                 failure_cases += 1
+                                let fid: str = conf_string_field(failure.clone(), "id")
                                 let phase: str = conf_string_field(failure.clone(), "phase")
                                 let detail: Option<str> = if phase == "validate" {
-                                    run_validate_failure(fixture_id, failure)
+                                    run_validate_failure(fixture_id, failure.clone())
+                                } else if phase == "evaluate" {
+                                    run_evaluate_failure(repo_root, fixture_id, failure.clone())?
                                 } else {
-                                    run_evaluate_failure(repo_root, fixture_id, failure)?
+                                    .Some("FAIL $fixture_id/$fid: unknown failure phase \"$phase\"")
                                 }
                                 if detail is .Some(d) {
                                     fails.push(d)
@@ -459,10 +501,27 @@ test "umpire-spec v1.2.0 conformance" {
                                     failure_passed += 1
                                 }
                             }
+                        } else {
+                            fails.push("FAIL failure fixture $fixture_id: failures must be an array")
                         }
+                    } else {
+                        fails.push("FAIL failure fixture $fixture_id: failures must be an array")
                     }
                 }
+            } else {
+                fails.push("FAIL conformance index: failures must be an array")
             }
+        } else {
+            fails.push("FAIL conformance index: failures must be an array")
+        }
+        if positive_fixtures != 13 {
+            fails.push("FAIL conformance: expected 13 positive fixtures, got ${positive_fixtures}")
+        }
+        if positive_cases != 45 {
+            fails.push("FAIL conformance: expected 45 positive cases, got ${positive_cases}")
+        }
+        if failure_cases != 39 {
+            fails.push("FAIL conformance: expected 39 failure cases, got ${failure_cases}")
         }
         let summary: str = "conformance: positive fixtures ${positive_passed}/${positive_fixtures} (${positive_cases_passed}/${positive_cases} cases), failure cases ${failure_passed}/${failure_cases}\n"
         if fails.len() > 0 {

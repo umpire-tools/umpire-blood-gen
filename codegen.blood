@@ -32,46 +32,25 @@ pub struct Config {
     pub conditions_name: Option<str> = .None
 }
 
-priv fn is_ns_char(c: u8) -> bool {
-    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+priv fn collect_oneof_rules(rules: Vec<Rule>, mut out: Vec<Rule>) {
+    for i in 0..rules.len() {
+        let rule: Rule = rules[i].clone()
+        if rule.kind == "oneOf" {
+            out.push(rule.clone())
+        }
+        collect_oneof_rules(rule.inner.clone(), mut out)
+        for j in 0..rule.branch_rules.len() {
+            collect_oneof_rules(rule.branch_rules[j].rules.clone(), mut out)
+        }
+    }
 }
 
-priv fn valid_namespace(ns: str) -> bool {
-    if ns.len() == 0 {
-        return false
-    }
-    let seg_len: u64 = 0
-    for i in 0..ns.len() + 1 {
-        if i == ns.len() || ns.byte(i) == '.' {
-            if seg_len == 0 {
-                return false
-            }
-            seg_len = 0
-            continue
-        }
-        let c: u8 = ns.byte(i)
-        if !is_ns_char(c) {
-            return false
-        }
-        if seg_len == 0 && c >= '0' && c <= '9' {
-            return false
-        }
-        seg_len += 1
-    }
-    true
-}
-
-priv fn find_oneof_active(oneofs: Vec<OneOfInfo>, group: str) -> str {
-    for i in 0..oneofs.len() {
-        if oneofs[i].group == group {
-            return oneofs[i].active.clone()
-        }
-    }
-    ""
+priv fn is_reserved_type_name(name: str) -> bool {
+    name == "Error" || name == "FieldStatus"
 }
 
 priv fn emit_decode_assignment(mut out: Code, ident: str, ftype: FieldType) {
-    if ftype is .Str {
+    if ftype.storage is .Str {
         out.line("if values[i] is .Str { value: u_s } {")
         out.indent += 1
         out.line("out.$ident = .Some(u_s.clone())")
@@ -79,12 +58,12 @@ priv fn emit_decode_assignment(mut out: Code, ident: str, ftype: FieldType) {
         out.line("}")
         return
     }
-    if ftype is .F64 {
+    if ftype.storage is .F64 {
         out.line("let u_num = values[i].as_f64()")
         out.line("if u_num is .Some(u_n) { out.$ident = .Some(u_n) }")
         return
     }
-    if ftype is .Bool {
+    if ftype.storage is .Bool {
         out.line("if values[i] is .Bool { value: u_b } {")
         out.indent += 1
         out.line("out.$ident = .Some(u_b)")
@@ -92,7 +71,7 @@ priv fn emit_decode_assignment(mut out: Code, ident: str, ftype: FieldType) {
         out.line("}")
         return
     }
-    if ftype is .VecStr {
+    if ftype.storage is .VecStr {
         out.line("if values[i] is .List { items: u_items } {")
         out.indent += 1
         out.line("let u_xs: Vec<str> = []")
@@ -115,7 +94,7 @@ priv fn emit_decode_assignment(mut out: Code, ident: str, ftype: FieldType) {
         out.line("}")
         return
     }
-    if ftype is .VecF64 {
+    if ftype.storage is .VecF64 {
         out.line("if values[i] is .List { items: u_items } {")
         out.indent += 1
         out.line("let u_xs: Vec<f64> = []")
@@ -139,7 +118,7 @@ priv fn emit_decode_assignment(mut out: Code, ident: str, ftype: FieldType) {
         out.line("}")
         return
     }
-    if ftype is .VecValue {
+    if ftype.storage is .VecValue {
         out.line("if values[i] is .List { items: u_items } {")
         out.indent += 1
         out.line("let u_xs: Vec<std.json.Value> = []")
@@ -164,14 +143,10 @@ priv fn emit_decode_assignment(mut out: Code, ident: str, ftype: FieldType) {
     out.line("}")
 }
 
-priv fn ftype_is_copy(t: FieldType) -> bool {
-    t is .Bool || t is .F64
-}
-
 priv fn emit_fields_struct(mut out: Code, fields: Vec<FieldInfo>, fields_name: str) {
     let all_copy: bool = fields.len() > 0
     for i in 0..fields.len() {
-        if !ftype_is_copy(fields[i].ftype) {
+        if !fields[i].ftype.is_copy() {
             all_copy = false
         }
     }
@@ -224,7 +199,7 @@ priv fn emit_fields_struct(mut out: Code, fields: Vec<FieldInfo>, fields_name: s
 priv fn emit_conditions_struct(mut out: Code, conds: Vec<ConditionInfo>, cond_name: str) {
     let all_copy: bool = true
     for i in 0..conds.len() {
-        if !ftype_is_copy(conds[i].ctype) {
+        if !conds[i].ctype.is_copy() {
             all_copy = false
         }
     }
@@ -540,26 +515,26 @@ priv fn branch_sat_expr(branch: Branch, fields: Vec<FieldInfo>, receiver: str) -
 priv fn emit_oneof_active(
     mut out: Code,
     idx: u64,
-    rule: Rule,
+    branches: Vec<Branch>,
     fields: Vec<FieldInfo>,
     active: str,
 ) {
     out.line("let u_of${idx}_satisfied: Vec<str> = []")
     out.line("let u_of${idx}_previously: Vec<str> = []")
-    for bi in 0..rule.branches.len() {
-        let branch: Branch = rule.branches[bi].clone()
-        let sat: str = branch_sat_expr(branch.clone(), fields, "f")
+    for bi in 0..branches.len() {
+        let branch: Branch = branches[bi].clone()
+        let sat: str = branch_sat_expr(branch, fields, "f")
         out.line("let u_of${idx}_b${bi}: bool = $sat")
-        out.line("if u_of${idx}_b${bi} { u_of${idx}_satisfied.push(${str_literal(branch.name.clone())}) }")
+        out.line("if u_of${idx}_b${bi} { u_of${idx}_satisfied.push(${str_literal(branch.name)}) }")
     }
-    if rule.branches.len() > 0 {
+    if branches.len() > 0 {
         out.line("if prev is .Some(u_p) {")
         out.indent += 1
-        for bi in 0..rule.branches.len() {
-            let branch: Branch = rule.branches[bi].clone()
-            let sat: str = branch_sat_expr(branch.clone(), fields, "u_p")
+        for bi in 0..branches.len() {
+            let branch: Branch = branches[bi].clone()
+            let sat: str = branch_sat_expr(branch, fields, "u_p")
             out.line("let u_of${idx}_p${bi}: bool = $sat")
-            out.line("if u_of${idx}_p${bi} { u_of${idx}_previously.push(${str_literal(branch.name.clone())}) }")
+            out.line("if u_of${idx}_p${bi} { u_of${idx}_previously.push(${str_literal(branch.name)}) }")
         }
         out.indent -= 1
         out.line("}")
@@ -584,19 +559,12 @@ priv fn emit_check_function(
     out.indent += 1
     out.line("let _ = prev")
 
-    let seen_groups: Vec<str> = []
     let mut_of_idx: u64 = 0
-    for ri in 0..schema.rules.len() {
-        let rule: Rule = schema.rules[ri].clone()
-        if rule.kind == "oneOf" && !seen_groups.contains(rule.group.clone()) {
-            seen_groups.push(rule.group.clone())
-            let active: str = find_oneof_active(oneofs, rule.group.clone())
-            if active.len() > 0 {
-                needs.oneof_resolve = true
-                emit_oneof_active(mut out, mut_of_idx, rule, fields, active)
-                mut_of_idx += 1
-            }
-        }
+    for oi in 0..oneofs.len() {
+        let info: OneOfInfo = oneofs[oi].clone()
+        needs.oneof_resolve = true
+        emit_oneof_active(mut out, mut_of_idx, info.branches.clone(), fields, info.active.clone())
+        mut_of_idx += 1
     }
 
     let mut_counter: u64 = 0
@@ -752,8 +720,8 @@ priv fn challenge_lines(schema: Schema, field_name: str) -> Vec<str> {
             }
             out.push("* fairWhen: $text")
         } else if rule.kind == "disables" {
-            let fallback: str = if rule.source.len() > 0 {
-                "overridden by ${rule.source}"
+            let fallback: str = if rule.source is .Some(src) {
+                "overridden by $src"
             } else {
                 "overridden by condition"
             }
@@ -766,8 +734,8 @@ priv fn challenge_lines(schema: Schema, field_name: str) -> Vec<str> {
         } else if rule.kind == "requires" {
             for di in 0..rule.deps.len() {
                 let d: Dep = rule.deps[di].clone()
-                let fallback: str = if d.field.len() > 0 {
-                    "requires ${d.field}"
+                let fallback: str = if d.field is .Some(df) {
+                    "requires $df"
                 } else {
                     "required condition not met"
                 }
@@ -776,8 +744,8 @@ priv fn challenge_lines(schema: Schema, field_name: str) -> Vec<str> {
                 } else {
                     fallback
                 }
-                if d.field.len() > 0 {
-                    out.push("* requires ${d.field}: $text")
+                if d.field is .Some(df) {
+                    out.push("* requires $df: $text")
                 } else {
                     out.push("* requires expression: $text")
                 }
@@ -801,6 +769,30 @@ priv fn challenge_lines(schema: Schema, field_name: str) -> Vec<str> {
     out
 }
 
+priv fn emit_challenge_match(
+    mut out: Code,
+    schema: Schema,
+    fi: FieldInfo,
+    cond: str,
+) {
+    out.line("if $cond {")
+    out.indent += 1
+    out.line("if avail.${fi.ident}.reason is .Some(u_r) {")
+    out.indent += 1
+    out.line("out.push(\"* \")")
+    out.line("out.push(u_r)")
+    out.line("out.push(\"\\n\")")
+    out.indent -= 1
+    out.line("}")
+    let lines: Vec<str> = challenge_lines(schema, fi.json_name.clone())
+    for li in 0..lines.len() {
+        out.line("out.push(${str_literal("${lines[li]}\\n")})")
+    }
+    out.line("return out")
+    out.indent -= 1
+    out.line("}")
+}
+
 priv fn emit_challenge_function(
     mut out: Code,
     schema: Schema,
@@ -814,22 +806,13 @@ priv fn emit_challenge_function(
     out.line("let out: str = \"\"")
     for i in 0..fields.len() {
         let fi: FieldInfo = fields[i].clone()
-        out.line("if field == ${str_literal(fi.json_name.clone())} || field == ${str_literal(fi.ident.clone())} {")
-        out.indent += 1
-        out.line("if avail.${fi.ident}.reason is .Some(u_r) {")
-        out.indent += 1
-        out.line("out.push(\"* \")")
-        out.line("out.push(u_r)")
-        out.line("out.push(\"\\n\")")
-        out.indent -= 1
-        out.line("}")
-        let lines: Vec<str> = challenge_lines(schema, fi.json_name.clone())
-        for li in 0..lines.len() {
-            out.line("out.push(${str_literal("${lines[li]}\n")})")
+        emit_challenge_match(mut out, schema, fi, "field == ${str_literal(fi.json_name.clone())}")
+    }
+    for i in 0..fields.len() {
+        let fi: FieldInfo = fields[i].clone()
+        if fi.ident != fi.json_name {
+            emit_challenge_match(mut out, schema, fi, "field == ${str_literal(fi.ident.clone())}")
         }
-        out.line("return out")
-        out.indent -= 1
-        out.line("}")
     }
     out.line("\"unknown field: $$field\"")
     out.indent -= 1
@@ -841,24 +824,54 @@ priv fn emit_challenge_function(
 pub fn generate(schema_json: str, cfg: Config) -> str fails { Error } {
     let schema: Schema = parse_schema(schema_json)?
     if !valid_namespace(cfg.namespace_name.clone()) {
-        fail Error { message: "invalid namespace \"${cfg.namespace_name}\"" }
+        fail Error { message: "invalid namespace \"${cfg.namespace_name}\": expected dot-separated Blood identifiers" }
     }
     let schema_name: str = if cfg.schema_name.len() > 0 {
-        safe_type(cfg.schema_name.clone())
+        cfg.schema_name.clone()
     } else {
         "Schema"
     }
-    let fields_name: str = if cfg.fields_name is .Some(fname) && fname.len() > 0 {
+    if cfg.schema_name.len() > 0 && !valid_type_identifier(schema_name.clone()) {
+        fail Error { message: "invalid schema name \"${schema_name}\": expected a Blood type identifier" }
+    }
+    if is_reserved_type_name(schema_name.clone()) {
+        fail Error { message: "schema name \"${schema_name}\" collides with a generated declaration" }
+    }
+    let fields_name: str = if cfg.fields_name is .Some(fname) {
+        if !valid_type_identifier(fname.clone()) {
+            fail Error { message: "invalid fields name \"${fname}\": expected a Blood type identifier" }
+        }
         fname
     } else {
         "${schema_name}Fields"
     }
-    let cond_name: str = if cfg.conditions_name is .Some(cname) && cname.len() > 0 {
+    let cond_name: str = if cfg.conditions_name is .Some(cname) {
+        if !valid_type_identifier(cname.clone()) {
+            fail Error { message: "invalid conditions name \"${cname}\": expected a Blood type identifier" }
+        }
         cname
     } else {
         "${schema_name}Conditions"
     }
     let avail_name: str = "${schema_name}Availability"
+    if !valid_type_identifier(avail_name.clone()) {
+        fail Error { message: "invalid generated availability name \"${avail_name}\"" }
+    }
+    if is_reserved_type_name(fields_name.clone()) {
+        fail Error { message: "fields name \"${fields_name}\" collides with a generated declaration" }
+    }
+    if is_reserved_type_name(cond_name.clone()) {
+        fail Error { message: "conditions name \"${cond_name}\" collides with a generated declaration" }
+    }
+    if fields_name == cond_name {
+        fail Error { message: "fields and conditions names must differ (both \"${fields_name}\")" }
+    }
+    if fields_name == avail_name {
+        fail Error { message: "fields name \"${fields_name}\" collides with the generated availability declaration" }
+    }
+    if cond_name == avail_name {
+        fail Error { message: "conditions name \"${cond_name}\" collides with the generated availability declaration" }
+    }
 
     let fields: Vec<FieldInfo> = infer_fields(schema.clone())
     let conds: Vec<ConditionInfo> = infer_conditions(schema.clone())
@@ -873,20 +886,23 @@ pub fn generate(schema_json: str, cfg: Config) -> str fails { Error } {
         }
     }
 
+    let oneof_rules: Vec<Rule> = []
+    collect_oneof_rules(schema.rules.clone(), mut oneof_rules)
     let oneofs: Vec<OneOfInfo> = []
     let used: Vec<str> = []
     for i in 0..fields.len() {
         used.push(fields[i].ident.clone())
     }
-    let seen_groups: Vec<str> = []
-    for ri in 0..schema.rules.len() {
-        let rule: Rule = schema.rules[ri].clone()
-        if rule.kind == "oneOf" && !seen_groups.contains(rule.group.clone()) {
-            seen_groups.push(rule.group.clone())
-            let active: str = unique_snake("active_${rule.group}", used.clone())
-            used.push(active.clone())
-            oneofs.push(OneOfInfo { group: rule.group.clone(), active: active })
-        }
+    for i in 0..oneof_rules.len() {
+        let rule: Rule = oneof_rules[i].clone()
+        let active: str = unique_snake("active_${rule.group}", used.clone())
+        used.push(active.clone())
+        oneofs.push(OneOfInfo {
+            id: rule.oneof_id,
+            group: rule.group.clone(),
+            active: active,
+            branches: rule.branches.clone(),
+        })
     }
 
     let head: Code = Code.new()

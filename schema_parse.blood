@@ -242,13 +242,14 @@ priv fn parse_expr(v: std.json.Value) -> Expr fails { Error } {
     }
     if op == "eq" || op == "neq" {
         check_closed(v, ["op", "field", "value"], "expression")?
-        if opt_str(obj_get(v, "field")) is .None {
+        let field: str = opt_str(obj_get(v, "field")) ?? ""
+        if field.len() == 0 {
             fail Error { message: "expression $op requires field and primitive value" }
         }
         if obj_get(v, "value") is .Some(val) && value_is_primitive(val.clone()) {
             return Expr {
                 op: op,
-                field: opt_str(obj_get(v, "field")) ?? "",
+                field: .Some(field),
                 lit: lit_from_value(val),
                 has_lit: true,
             }
@@ -264,7 +265,7 @@ priv fn parse_expr(v: std.json.Value) -> Expr fails { Error } {
         if obj_get(v, "value") is .Some(val) && val.as_f64() is .Some(n) {
             return Expr {
                 op: op,
-                field: field,
+                field: .Some(field),
                 lit: .Num { value: n },
                 has_lit: true,
             }
@@ -277,7 +278,7 @@ priv fn parse_expr(v: std.json.Value) -> Expr fails { Error } {
         if field.len() == 0 {
             fail Error { message: "expression $op requires field" }
         }
-        return Expr { op: op, field: field }
+        return Expr { op: op, field: .Some(field) }
     }
     if op == "in" || op == "notIn" {
         check_closed(v, ["op", "field", "values"], "expression")?
@@ -287,7 +288,7 @@ priv fn parse_expr(v: std.json.Value) -> Expr fails { Error } {
         }
         let values_val: std.json.Value = obj_get(v, "values") ?? .Null
         let lits: Vec<Lit> = parse_primitive_array(values_val, "values")?
-        return Expr { op: op, field: field, lits: lits }
+        return Expr { op: op, field: .Some(field), lits: lits }
     }
     if op == "contains" {
         check_closed(v, ["op", "field", "value"], "expression")?
@@ -298,7 +299,7 @@ priv fn parse_expr(v: std.json.Value) -> Expr fails { Error } {
         if obj_get(v, "value") is .Some(val) && value_is_primitive(val.clone()) {
             return Expr {
                 op: op,
-                field: field,
+                field: .Some(field),
                 lit: lit_from_value(val),
                 has_lit: true,
             }
@@ -346,7 +347,7 @@ priv fn parse_expr(v: std.json.Value) -> Expr fails { Error } {
         if field.len() == 0 || condition.len() == 0 {
             fail Error { message: "expression fieldInCond requires field and condition" }
         }
-        return Expr { op: op, field: field, condition: condition }
+        return Expr { op: op, field: .Some(field), condition: condition }
     }
     if op == "and" || op == "or" {
         check_closed(v, ["op", "exprs"], "expression")?
@@ -380,7 +381,7 @@ priv fn parse_expr(v: std.json.Value) -> Expr fails { Error } {
             fail Error { message: "expression check requires validator" }
         }
         let spec: CheckSpec = parse_validator_spec_value(obj_get(v, "check") ?? .Null, false)?
-        return Expr { op: op, field: field, check: .Some(spec) }
+        return Expr { op: op, field: .Some(field), check: .Some(spec) }
     }
     fail Error { message: "Unknown expression op \"$op\"" }
 }
@@ -444,9 +445,11 @@ priv fn parse_rule(v: std.json.Value) -> Rule fails { Error } {
         let variants: u64 = 0
         let deps: Vec<Dep> = []
         if obj_get(v, "dependency") is .Some(dv) {
-            if opt_str(.Some(dv.clone())) is .Some(dep_name) {
-                variants += 1
-                deps.push(Dep { field: dep_name })
+            variants += 1
+            if opt_str(.Some(dv.clone())) is .Some(dep_name) && dep_name.len() > 0 {
+                deps.push(Dep { field: .Some(dep_name) })
+            } else {
+                fail Error { message: "requires dependency must be a non-empty field name" }
             }
         }
         if obj_get(v, "dependencies") is .Some(deps_val) {
@@ -462,7 +465,10 @@ priv fn parse_rule(v: std.json.Value) -> Rule fails { Error } {
                 for i in 0..vals.len() {
                     let entry: std.json.Value = vals[i].clone()
                     if opt_str(.Some(entry.clone())) is .Some(dep_name) {
-                        deps.push(Dep { field: dep_name })
+                        if dep_name.len() == 0 {
+                            fail Error { message: "requires dependencies entries must be non-empty field names" }
+                        }
+                        deps.push(Dep { field: .Some(dep_name) })
                     } else {
                         let e: Expr = parse_expr(entry)?
                         deps.push(Dep { expr: .Some(e) })
@@ -517,12 +523,14 @@ priv fn parse_rule(v: std.json.Value) -> Rule fails { Error } {
         let targets: Vec<str> = parse_string_array(obj_get(v, "targets") ?? .Null, "targets")?
         let (has_reason, reason) = optional_reason(v)?
         let variants: u64 = 0
-        let source: str = ""
+        let source: Option<str> = .None
         let expr: Option<Expr> = .None
         if obj_get(v, "source") is .Some(sv) {
-            if opt_str(.Some(sv.clone())) is .Some(s) {
-                variants += 1
-                source = s
+            variants += 1
+            if opt_str(.Some(sv.clone())) is .Some(s) && s.len() > 0 {
+                source = .Some(s)
+            } else {
+                fail Error { message: "disables source must be a non-empty field name" }
             }
         }
         if obj_get(v, "when") is .Some(wv) {
@@ -718,8 +726,10 @@ priv fn parse_condition_def(name: str, v: std.json.Value) -> ConditionDef fails 
 }
 
 priv fn validate_expr_refs(schema: Schema, e: Expr) fails { Error } {
-    if e.field.len() > 0 && schema.field_index(e.field.clone()) is .None {
-        fail Error { message: "Unknown field \"${e.field}\" in expression" }
+    if e.field is .Some(f) {
+        if schema.field_index(f.clone()) is .None {
+            fail Error { message: "Unknown field \"$f\" in expression" }
+        }
     }
     if e.condition.len() > 0 && schema.condition_index(e.condition.clone()) is .None {
         fail Error { message: "Unknown condition \"${e.condition}\" in expression" }
@@ -733,18 +743,20 @@ priv fn validate_expr_refs(schema: Schema, e: Expr) fails { Error } {
             }
         }
     }
-    if e.op == "in" || e.op == "notIn" || e.op == "fieldInCond" {
-        if schema.field_index(e.field.clone()) is .Some(fi) {
-            if schema.fields[fi].is_empty is .Some(strategy) && strategy == "array" {
-                fail Error { message: "\"${e.op}\" requires a scalar field; \"${e.field}\" is declared \"isEmpty\": \"array\"" }
+    if e.field is .Some(f) {
+        if e.op == "in" || e.op == "notIn" || e.op == "fieldInCond" {
+            if schema.field_index(f.clone()) is .Some(fi) {
+                if schema.fields[fi].is_empty is .Some(strategy) && strategy == "array" {
+                    fail Error { message: "\"${e.op}\" requires a scalar field; \"$f\" is declared \"isEmpty\": \"array\"" }
+                }
             }
         }
-    }
-    if e.op == "contains" {
-        if schema.field_index(e.field.clone()) is .Some(fi) {
-            if schema.fields[fi].is_empty is .Some(strategy) {
-                if strategy == "string" || strategy == "number" || strategy == "boolean" || strategy == "object" {
-                    fail Error { message: "\"contains\" requires an array field; \"${e.field}\" is declared \"isEmpty\": \"$strategy\"" }
+        if e.op == "contains" {
+            if schema.field_index(f.clone()) is .Some(fi) {
+                if schema.fields[fi].is_empty is .Some(strategy) {
+                    if strategy == "string" || strategy == "number" || strategy == "boolean" || strategy == "object" {
+                        fail Error { message: "\"contains\" requires an array field; \"$f\" is declared \"isEmpty\": \"$strategy\"" }
+                    }
                 }
             }
         }
@@ -761,16 +773,16 @@ priv fn validate_rule_refs(schema: Schema, r: Rule) fails { Error } {
             fail Error { message: "Unknown field \"$target\" in ${r.kind} rule" }
         }
     }
-    if r.kind == "disables" && r.source.len() > 0 {
-        if schema.field_index(r.source.clone()) is .None {
-            fail Error { message: "Unknown field \"${r.source}\" in disables rule" }
+    if r.kind == "disables" && r.source is .Some(source) {
+        if schema.field_index(source.clone()) is .None {
+            fail Error { message: "Unknown field \"$source\" in disables rule" }
         }
     }
     for i in 0..r.deps.len() {
         let d: Dep = r.deps[i].clone()
-        if d.field.len() > 0 {
-            if schema.field_index(d.field.clone()) is .None {
-                fail Error { message: "Unknown field \"${d.field}\" in requires rule" }
+        if d.field is .Some(df) {
+            if schema.field_index(df.clone()) is .None {
+                fail Error { message: "Unknown field \"$df\" in requires rule" }
             }
         }
         if d.expr is .Some(e) {
@@ -811,6 +823,34 @@ priv fn parse_json_doc(schema_json: str) -> std.json.Value fails { Error } {
     } catch {
         std.json.Bad { .. } => fail Error { message: "Invalid JSON in schema" }
     }
+}
+
+priv fn assign_oneof_ids(r: Rule, mut next: u64) -> (Rule, u64) {
+    let out: Rule = r.clone()
+    if out.kind == "oneOf" {
+        next += 1
+        out.oneof_id = next
+    }
+    let inner_out: Vec<Rule> = []
+    for i in 0..out.inner.len() {
+        let (child, n2) = assign_oneof_ids(out.inner[i].clone(), mut next)
+        inner_out.push(child)
+        next = n2
+    }
+    out.inner = inner_out
+    let branch_out: Vec<BranchRules> = []
+    for i in 0..out.branch_rules.len() {
+        let br: BranchRules = out.branch_rules[i].clone()
+        let rules_out: Vec<Rule> = []
+        for j in 0..br.rules.len() {
+            let (child, n2) = assign_oneof_ids(br.rules[j].clone(), mut next)
+            rules_out.push(child)
+            next = n2
+        }
+        branch_out.push(BranchRules { name: br.name, rules: rules_out })
+    }
+    out.branch_rules = branch_out
+    (out, next)
 }
 
 /// parse_schema parses and strictly validates an Umpire v1.2.0 schema.
@@ -962,10 +1002,17 @@ pub fn parse_schema(schema_json: str) -> Schema fails { Error } {
         }
     }
 
+    let numbered_rules: Vec<Rule> = []
+    let next_oneof_id: u64 = 0
+    for i in 0..rules.len() {
+        let (numbered, nid) = assign_oneof_ids(rules[i].clone(), mut next_oneof_id)
+        numbered_rules.push(numbered)
+        next_oneof_id = nid
+    }
     let schema: Schema = Schema {
         fields: fields,
         conditions: conditions,
-        rules: rules,
+        rules: numbered_rules,
         validators: validators,
         excluded: excluded,
     }

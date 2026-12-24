@@ -81,9 +81,9 @@ For a schema named `Checkout` in namespace `availability`, the tool emits:
 A field's `isEmpty` and usage determine its Blood type:
 
 - `"string"` → `Option<str>`, `"number"` → `Option<f64>`, `"boolean"` → `Option<bool>`
-- `"array"` → `Option<Vec<str>>`, `Option<Vec<f64>>`, or `Option<Vec<std.json.Value>>` based on `contains` values
+- `"array"` → `Option<Vec<str>>` when every `contains` value is a string, `Option<Vec<f64>>` when every value is a number, and `Option<Vec<std.json.Value>>` when there is no `contains` constraint or the values mix types
 - `"object"`, `"present"`, or untyped fields that may hold arbitrary JSON → `Option<std.json.Value>`
-- Validators and `check` rules infer concrete types (`email`/`url`/`matches` → `str`, `min`/`max`/`range`/`integer` → `f64`, check-rule `minLength`/`maxLength` → `Vec<str>`)
+- Validators and `check` rules infer concrete types (`email`/`url`/`matches` → `str`, `min`/`max`/`range`/`integer` → `f64`); standalone `minLength`/`maxLength` stays `Option<std.json.Value>` because it accepts both strings and arrays
 
 Non-`matches` schemas emit zero external dependencies (pure `std`). Schemas using `matches` compile patterns with `regex.Matcher`.
 

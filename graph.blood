@@ -31,7 +31,10 @@ pub fn expr_check_field(e: Expr) -> str {
     if e.op == "cond" || e.op == "condEq" || e.op == "condIn" {
         return ""
     }
-    return e.field.clone()
+    if e.field is .Some(f) {
+        return f.clone()
+    }
+    ""
 }
 
 priv fn append_unique(mut out: Vec<str>, items: Vec<str>) {
@@ -52,9 +55,9 @@ pub fn rule_ordering_sources(r: Rule) -> Vec<str> {
         let out: Vec<str> = []
         for i in 0..r.deps.len() {
             let d: Dep = r.deps[i].clone()
-            if d.field.len() > 0 {
-                if !out.contains(d.field.clone()) {
-                    out.push(d.field.clone())
+            if d.field is .Some(df) {
+                if !out.contains(df.clone()) {
+                    out.push(df.clone())
                 }
             } else if d.expr is .Some(e) {
                 let cf: str = expr_check_field(e)
@@ -67,8 +70,8 @@ pub fn rule_ordering_sources(r: Rule) -> Vec<str> {
     }
     if r.kind == "disables" {
         let out: Vec<str> = []
-        if r.source.len() > 0 {
-            out.push(r.source.clone())
+        if r.source is .Some(src) {
+            out.push(src.clone())
         } else if r.expr is .Some(e) {
             let cf: str = expr_check_field(e)
             if cf.len() > 0 {
@@ -150,7 +153,7 @@ pub fn compute_topo(schema: Schema) -> Vec<str> fails { Error } {
     let n: u64 = schema.fields.len()
     let adj: Vec<Vec<u64>> = []
     let incoming: Vec<u64> = []
-    let seen: Vec<str> = []
+    let seen: Vec<(u64, u64, str)> = []
     for i in 0..n {
         adj.push([])
         incoming.push(0)
@@ -171,7 +174,7 @@ pub fn compute_topo(schema: Schema) -> Vec<str> fails { Error } {
                 let src_idx: Option<u64> = field_position_by_name(schema, source)
                 let tgt_idx: Option<u64> = field_position_by_name(schema, target)
                 if src_idx is .Some(si2) && tgt_idx is .Some(ti2) {
-                    let key: str = "${source}|${target}|${rule.kind}"
+                    let key: (u64, u64, str) = (si2, ti2, rule.kind.clone())
                     if !seen.contains(key.clone()) {
                         seen.push(key)
                         adj[si2].push(ti2)

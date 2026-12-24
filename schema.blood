@@ -25,7 +25,7 @@ pub struct CheckSpec {
 /// Expr is an expression DSL node.
 pub struct Expr {
     pub op: str = ""
-    pub field: str = ""
+    pub field: Option<str> = .None
     pub condition: str = ""
     pub lit: Lit = Lit.Null
     pub has_lit: bool = false
@@ -36,7 +36,7 @@ pub struct Expr {
 
 /// Dep is one requires dependency: a field name or a compiled expression.
 pub struct Dep {
-    pub field: str = ""
+    pub field: Option<str> = .None
     pub expr: Option<Expr> = .None
 }
 
@@ -61,8 +61,9 @@ pub struct Rule {
     pub reason: str = ""
     pub deps: Vec<Dep> = []
     pub expr: Option<Expr> = .None
-    pub source: str = ""
+    pub source: Option<str> = .None
     pub group: str = ""
+    pub oneof_id: u64 = 0
     pub branches: Vec<Branch> = []
     pub inner: Vec<Rule> = []
     pub branch_rules: Vec<BranchRules> = []

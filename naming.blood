@@ -41,6 +41,68 @@ pub fn is_keyword(s: str) -> bool {
     words.contains(s)
 }
 
+/// valid_identifier reports whether s is a valid Blood identifier segment:
+/// a non-empty ASCII letter/underscore start followed by letters, digits, or
+/// underscores, and not a reserved keyword.
+pub fn valid_identifier(s: str) -> bool {
+    if s.len() == 0 {
+        return false
+    }
+    let first: u8 = s.byte(0)
+    if !(is_upper(first) || is_lower(first) || first == '_') {
+        return false
+    }
+    for i in 1..s.len() {
+        let c: u8 = s.byte(i)
+        if !(is_upper(c) || is_lower(c) || is_digit(c) || c == '_') {
+            return false
+        }
+    }
+    !is_keyword(s)
+}
+
+/// valid_type_identifier reports whether s is a valid generated Blood type
+/// identifier: a PascalCase identifier that is not a reserved keyword.
+pub fn valid_type_identifier(s: str) -> bool {
+    if !valid_identifier(s) {
+        return false
+    }
+    is_upper(s.byte(0))
+}
+
+/// valid_namespace reports whether ns is a dot-separated sequence of valid
+/// Blood identifiers.
+pub fn valid_namespace(ns: str) -> bool {
+    if ns.len() == 0 {
+        return false
+    }
+    let seg_len: u64 = 0
+    let seg_start: u64 = 0
+    for i in 0..ns.len() + 1 {
+        if i == ns.len() || ns.byte(i) == '.' {
+            if seg_len == 0 {
+                return false
+            }
+            let seg: str = ns[seg_start..i].clone()
+            if !valid_identifier(seg) {
+                return false
+            }
+            seg_len = 0
+            seg_start = i + 1
+            continue
+        }
+        let c: u8 = ns.byte(i)
+        if !(is_upper(c) || is_lower(c) || is_digit(c) || c == '_') {
+            return false
+        }
+        if seg_len == 0 && is_digit(c) {
+            return false
+        }
+        seg_len += 1
+    }
+    true
+}
+
 /// to_snake converts a JSON field/condition/group name to a lowercase
 /// snake_case Blood identifier.
 pub fn to_snake(s: str) -> str {

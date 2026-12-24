@@ -7,8 +7,10 @@ pub struct RVars {
 }
 
 pub struct OneOfInfo {
+    pub id: u64 = 0
     pub group: str = ""
     pub active: str = ""
+    pub branches: Vec<Branch> = []
 }
 
 priv fn reason_option_literal(text: str) -> str {
@@ -32,13 +34,14 @@ pub fn emit_sat_helpers(mut out: Code, fields: Vec<FieldInfo>) {
     for i in 0..fields.len() {
         let fi: FieldInfo = fields[i].clone()
         let ty: str = fi.ftype.blood_type()
+        let kind: SemanticKind = fi.ftype.kind
         out.line("")
         out.line("priv fn u_sat_${fi.ident}(v: Option<$ty>) -> bool {")
         out.indent += 1
         if fi.strategy == "present" {
             out.line("v is .Some(_)")
-        } else if fi.strategy == "string" {
-            if fi.ftype is .Value {
+        } else if kind is .String {
+            if fi.ftype.storage is .Value {
                 out.line("match v {")
                 out.indent += 1
                 out.line(".Some(u_x) => match u_x { .Str { value: u_s } => u_s.len() > 0, _ => false }")
@@ -53,8 +56,8 @@ pub fn emit_sat_helpers(mut out: Code, fields: Vec<FieldInfo>) {
                 out.indent -= 1
                 out.line("}")
             }
-        } else if fi.strategy == "number" {
-            if fi.ftype is .Value {
+        } else if kind is .Number {
+            if fi.ftype.storage is .Value {
                 out.line("match v {")
                 out.indent += 1
                 out.line(".Some(u_x) => u_x.is_number()")
@@ -64,8 +67,8 @@ pub fn emit_sat_helpers(mut out: Code, fields: Vec<FieldInfo>) {
             } else {
                 out.line("v is .Some(_)")
             }
-        } else if fi.strategy == "boolean" {
-            if fi.ftype is .Value {
+        } else if kind is .Bool {
+            if fi.ftype.storage is .Value {
                 out.line("match v {")
                 out.indent += 1
                 out.line(".Some(u_x) => u_x.is_bool()")
@@ -75,8 +78,8 @@ pub fn emit_sat_helpers(mut out: Code, fields: Vec<FieldInfo>) {
             } else {
                 out.line("v is .Some(_)")
             }
-        } else if fi.strategy == "array" {
-            if fi.ftype is .Value {
+        } else if kind is .Array {
+            if fi.ftype.storage is .Value {
                 out.line("match v {")
                 out.indent += 1
                 out.line(".Some(u_x) => u_x.is_array() && u_x.len() > 0")
@@ -91,7 +94,7 @@ pub fn emit_sat_helpers(mut out: Code, fields: Vec<FieldInfo>) {
                 out.indent -= 1
                 out.line("}")
             }
-        } else if fi.strategy == "object" {
+        } else if kind is .Object {
             out.line("match v {")
             out.indent += 1
             out.line(".Some(u_x) => u_x.is_object() && u_x.len() > 0")
@@ -128,9 +131,9 @@ pub fn emit_append_reasons_helper(mut out: Code) {
     out.line("}")
 }
 
-priv fn find_oneof(oneofs: Vec<OneOfInfo>, group: str) -> Option<OneOfInfo> {
+priv fn find_oneof(oneofs: Vec<OneOfInfo>, oneof_id: u64) -> Option<OneOfInfo> {
     for i in 0..oneofs.len() {
-        if oneofs[i].group == group {
+        if oneofs[i].id == oneof_id {
             return .Some(oneofs[i].clone())
         }
     }
@@ -167,10 +170,10 @@ priv fn emit_requires_rule(
     for i in 0..rule.deps.len() {
         let d: Dep = rule.deps[i].clone()
         mut_di += 1
-        let dep_ok_expr: str = if d.field.len() > 0 {
-            if find_field(fields, d.field.clone()) is .Some(di) {
-                let dep_pos: u64 = topo_pos_of(fields, topo_pos, d.field.clone())
-                if d.field == target_field || dep_pos >= target_pos {
+        let dep_ok_expr: str = if d.field is .Some(df) {
+            if find_field(fields, df.clone()) is .Some(di) {
+                let dep_pos: u64 = topo_pos_of(fields, topo_pos, df.clone())
+                if df == target_field || dep_pos >= target_pos {
                     "u_sat_${di.ident}(f.${di.ident})"
                 } else {
                     "${di.ident}_sat && ${di.ident}_enabled && ${di.ident}_fair"
@@ -183,8 +186,8 @@ priv fn emit_requires_rule(
         } else {
             "true"
         }
-        let fallback: str = if d.field.len() > 0 {
-            "requires ${d.field}"
+        let fallback: str = if d.field is .Some(df) {
+            "requires $df"
         } else {
             "required condition not met"
         }
@@ -278,8 +281,8 @@ pub fn emit_rule_eval(
     }
     if rule.kind == "disables" {
         let active_var: str = "${rid}_active"
-        if rule.source.len() > 0 {
-            if find_field(fields.clone(), rule.source.clone()) is .Some(si) {
+        if rule.source is .Some(src) {
+            if find_field(fields.clone(), src.clone()) is .Some(si) {
                 out.line("let $active_var: bool = u_sat_${si.ident}(f.${si.ident})")
             } else {
                 out.line("let $active_var: bool = false")
@@ -293,8 +296,8 @@ pub fn emit_rule_eval(
         let pass_var: str = "${rid}_pass"
         let reason_var: str = "${rid}_reason"
         let reasons_var: str = "${rid}_reasons"
-        let fallback: str = if rule.source.len() > 0 {
-            "overridden by ${rule.source}"
+        let fallback: str = if rule.source is .Some(src) {
+            "overridden by $src"
         } else {
             "overridden by condition"
         }
@@ -308,7 +311,7 @@ pub fn emit_rule_eval(
         let pass_var: str = "${rid}_pass"
         let reason_var: str = "${rid}_reason"
         let reasons_var: str = "${rid}_reasons"
-        let active_var: str = if find_oneof(oneofs.clone(), rule.group.clone()) is .Some(oi) {
+        let active_var: str = if find_oneof(oneofs.clone(), rule.oneof_id) is .Some(oi) {
             oi.active
         } else {
             ""

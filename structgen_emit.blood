@@ -70,13 +70,13 @@ priv fn sg_emit_path_index_line(mut out: Code, target_var: str, base_expr: str, 
 }
 
 priv fn sg_emit_static_path(mut out: Code, target_var: str, base_expr: str, wire: str) {
-    let suffix: str = "/${ju_escape_ptr(wire.clone())}"
-    out.line("let $target_var: str = \"$$${base_expr}${suffix}\"")
+    let suffix_lit: str = str_literal("/${ju_escape_ptr(wire.clone())}")
+    out.line("let $target_var: str = u_join_path($base_expr, $suffix_lit)")
 }
 
 priv fn sg_issue_path(mut out: Code, code: str, base_expr: str, wire: str) {
-    let suffix: str = "/${ju_escape_ptr(wire.clone())}"
-    out.line("u_issue(mut issues, ${str_literal(code)}, \"$$${base_expr}${suffix}\")")
+    let suffix_lit: str = str_literal("/${ju_escape_ptr(wire.clone())}")
+    out.line("u_issue(mut issues, ${str_literal(code)}, u_join_path($base_expr, $suffix_lit))")
 }
 
 /// sg_emit_structural_types emits StructuralIssue plus enum, object, and union
@@ -258,6 +258,123 @@ priv fn sg_emit_union_decl(mut out: Code, td: StructTypeDef) {
     out.line("")
 }
 
+priv fn sg_emit_int_text_parts_helper(mut out: Code) {
+    out.line("priv fn u_int_text_parts(raw: str) -> (i64, bool, bool) {")
+    out.indent += 1
+    out.line("let s0: str = raw.trim().clone()")
+    out.line("if s0.len() == 0 { return (0i64, false, false) }")
+    out.line("let negative: bool = s0.byte(0) == '-'")
+    out.line("let mant_start: u64 = if negative { 1 } else { 0 }")
+    out.line("if mant_start >= s0.len() { return (0i64, false, false) }")
+    out.line("let rest: str = s0[mant_start..].clone()")
+    out.line("let e_idx: i64 = -1")
+    out.line("for i in 0..rest.len() {")
+    out.indent += 1
+    out.line("let c: u8 = rest.byte(i)")
+    out.line("if c == 'e' || c == 'E' { e_idx = i.to_i64(); break }")
+    out.indent -= 1
+    out.line("}")
+    out.line("let has_exp: bool = e_idx >= 0")
+    out.line("let mant: str = if has_exp { rest[0..e_idx.to_u64()].clone() } else { rest.clone() }")
+    out.line("let exp_text: str = if has_exp { rest[(e_idx.to_u64() + 1)..].clone() } else { \"\" }")
+    out.line("let b = std.text.Builder.new()")
+    out.line("let seen_dot: bool = false")
+    out.line("let frac: i64 = 0")
+    out.line("for i in 0..mant.len() {")
+    out.indent += 1
+    out.line("let c: u8 = mant.byte(i)")
+    out.line("if c == '.' { seen_dot = true; continue }")
+    out.line("if c < '0' || c > '9' { return (0i64, false, false) }")
+    out.line("b.push_ascii(std.text.Ascii(c))")
+    out.line("if seen_dot { frac += 1 }")
+    out.indent -= 1
+    out.line("}")
+    out.line("let digits: str = b.finish()")
+    out.line("if digits.len() == 0 { return (0i64, false, false) }")
+    out.line("let all_zero: bool = true")
+    out.line("for i in 0..digits.len() { if digits.byte(i) != '0' { all_zero = false; break } }")
+    out.line("let exponent: i64 = 0")
+    out.line("if has_exp {")
+    out.indent += 1
+    out.line("let exp_neg: bool = exp_text.len() > 0 && exp_text.byte(0) == '-'")
+    out.line("let exp_ok: bool = exp_text.len() > 0")
+    out.line("let pos: u64 = if exp_text.len() > 0 && (exp_text.byte(0) == '-' || exp_text.byte(0) == '+') { 1 } else { 0 }")
+    out.line("if pos >= exp_text.len() { exp_ok = false }")
+    out.line("let exp_mag: u64 = 0")
+    out.line("if exp_ok {")
+    out.indent += 1
+    out.line("for i in pos..exp_text.len() {")
+    out.indent += 1
+    out.line("let c: u8 = exp_text.byte(i)")
+    out.line("if c < '0' || c > '9' { exp_ok = false; break }")
+    out.line("let d: u64 = (c - '0').to_u64()")
+    out.line("if exp_mag > (std.u64.MAX - d) / 10 { exp_ok = false; break }")
+    out.line("exp_mag = exp_mag * 10 + d")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("if !exp_ok {")
+    out.indent += 1
+    out.line("if all_zero { return (0i64, true, true) }")
+    out.line("if exp_neg { return (0i64, false, false) }")
+    out.line("return (0i64, true, false)")
+    out.indent -= 1
+    out.line("}")
+    out.line("if exp_neg {")
+    out.indent += 1
+    out.line("if exp_mag > 4096 {")
+    out.indent += 1
+    out.line("if all_zero { return (0i64, true, true) }")
+    out.line("return (0i64, false, false)")
+    out.indent -= 1
+    out.line("}")
+    out.line("exponent = -exp_mag.to_i64()")
+    out.indent -= 1
+    out.line("} else {")
+    out.indent += 1
+    out.line("if exp_mag > 4096 { return (0i64, true, false) }")
+    out.line("exponent = exp_mag.to_i64()")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("let first: u64 = digits.len()")
+    out.line("for i in 0..digits.len() { if digits.byte(i) != '0' { first = i; break } }")
+    out.line("if first == digits.len() { return (0i64, true, true) }")
+    out.line("let sig: str = digits[first..].clone()")
+    out.line("let exponent_eff: i64 = exponent - frac")
+    out.line("let slen: i64 = sig.len().to_i64()")
+    out.line("if exponent_eff >= 0 {")
+    out.indent += 1
+    out.line("let total: i64 = slen + exponent_eff")
+    out.line("if total > 16 { return (0i64, true, false) }")
+    out.line("let value: i64 = 0")
+    out.line("for i in 0..sig.len() { let d: i64 = (sig.byte(i) - '0').to_i64(); value = value * 10 + d }")
+    out.line("let p: i64 = 0")
+    out.line("while p < exponent_eff { value = value * 10; p += 1 }")
+    out.line("if negative { value = -value }")
+    out.line("if value < -9007199254740991 || value > 9007199254740991 { return (0i64, true, false) }")
+    out.line("return (value, true, true)")
+    out.indent -= 1
+    out.line("}")
+    out.line("let k: i64 = -exponent_eff")
+    out.line("if k >= slen { return (0i64, false, false) }")
+    out.line("let split_i: i64 = slen - k")
+    out.line("let split: u64 = split_i.to_u64()")
+    out.line("for i in split..sig.len() { if sig.byte(i) != '0' { return (0i64, false, false) } }")
+    out.line("if split_i > 16 { return (0i64, true, false) }")
+    out.line("let head: str = sig[0..split].clone()")
+    out.line("let value: i64 = 0")
+    out.line("for i in 0..head.len() { let d: i64 = (head.byte(i) - '0').to_i64(); value = value * 10 + d }")
+    out.line("if negative { value = -value }")
+    out.line("if value < -9007199254740991 || value > 9007199254740991 { return (0i64, true, false) }")
+    out.line("(value, true, true)")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
 /// sg_emit_structural_helpers emits the shared raw validator/decoder helpers.
 pub fn sg_emit_structural_helpers(mut out: Code) {
     out.line("priv fn u_issue(mut issues: Vec<StructuralIssue>, code: str, path: str) {")
@@ -292,6 +409,12 @@ pub fn sg_emit_structural_helpers(mut out: Code) {
     out.indent -= 1
     out.line("}")
     out.line("")
+    out.line("priv fn u_join_path(base: str, suffix: str) -> str {")
+    out.indent += 1
+    out.line(r#""${base}${suffix}""#)
+    out.indent -= 1
+    out.line("}")
+    out.line("")
     out.line("priv fn u_cp_len(s: str) -> u64 {")
     out.indent += 1
     out.line("let n: u64 = 0")
@@ -300,29 +423,11 @@ pub fn sg_emit_structural_helpers(mut out: Code) {
     out.indent -= 1
     out.line("}")
     out.line("")
+    sg_emit_int_text_parts_helper(mut out)
     out.line("priv fn u_json_int_parts(v: std.json.Value) -> (i64, bool, bool) {")
     out.indent += 1
-    out.line("if v is .Number { .. } {")
-    out.indent += 1
-    out.line("match v.as_f64() {")
-    out.indent += 1
-    out.line(".Some(n) => {")
-    out.indent += 1
-    out.line("if !std.f64.is_finite(n) { return (0, true, false) }")
-    out.line("if n != std.f64.floor(n) { return (0, false, false) }")
-    out.line("if n < -9007199254740991.0 || n > 9007199254740991.0 { return (0, true, false) }")
-    out.line("(n.to_i64(), true, true)")
-    out.indent -= 1
-    out.line("}")
-    out.line(".None => (0i64, false, false)")
-    out.indent -= 1
-    out.line("}")
-    out.indent -= 1
-    out.line("} else {")
-    out.indent += 1
+    out.line("if v is .Number { value: n } { return u_int_text_parts(n.text.clone()) }")
     out.line("(0i64, false, false)")
-    out.indent -= 1
-    out.line("}")
     out.indent -= 1
     out.line("}")
     out.line("")
@@ -906,8 +1011,8 @@ priv fn sg_emit_union_validator(mut out: Code, td: StructTypeDef) {
     out.line("return")
     out.indent -= 1
     out.line("}")
-    let disc_suffix: str = "/${ju_escape_ptr(td.discriminator.clone())}"
-    out.line("let u_dp: str = \"$$path${disc_suffix}\"")
+    let disc_suffix_lit: str = str_literal("/${ju_escape_ptr(td.discriminator.clone())}")
+    out.line("let u_dp: str = u_join_path(path, $disc_suffix_lit)")
     out.line("if u_get(v.clone(), ${str_literal(td.discriminator.clone())}) is .None {")
     out.indent += 1
     out.line("u_issue(mut issues, \"required\", u_dp)")
@@ -963,6 +1068,7 @@ priv fn sg_emit_union_validator(mut out: Code, td: StructTypeDef) {
         for fi in 0..br.fields.len() {
             let f: StructField = br.fields[fi].clone()
             if f.name == td.discriminator {
+                sg_emit_validate_ref(mut out, f.ty.clone(), "u_dv", "u_dp", mut mut_ctr)
                 continue
             }
             mut_ctr += 1
@@ -994,9 +1100,10 @@ priv fn sg_emit_array_decoder_helper(
     mut helpers: Code,
     helper_name: str,
     elem: StructTypeRef,
-    mut ctr: u64,
+    mut arr_ctr: u64,
 ) {
     let elem_ty: str = sg_ref_blood_type(elem.clone())
+    let elem_expr: str = sg_decode_expr(elem.clone(), "items[i].clone()", mut helpers, mut arr_ctr)
     helpers.line("priv fn $helper_name(v: std.json.Value) -> Option<Vec<$elem_ty>> {")
     helpers.indent += 1
     helpers.line("if v is .List { items } {")
@@ -1004,7 +1111,6 @@ priv fn sg_emit_array_decoder_helper(
     helpers.line("let out: Vec<$elem_ty> = []")
     helpers.line("for i in 0..items.len() {")
     helpers.indent += 1
-    let elem_expr: str = sg_decode_expr(elem.clone(), "items[i].clone()", mut helpers, mut ctr)
     helpers.line("let item_opt: Option<$elem_ty> = $elem_expr")
     helpers.line("match move item_opt {")
     helpers.indent += 1
@@ -1030,7 +1136,7 @@ priv fn sg_decode_expr(
     r: StructTypeRef,
     value_expr: str,
     mut helpers: Code,
-    mut ctr: u64,
+    mut arr_ctr: u64,
 ) -> str {
     if r is .Scalar { scalar, .. } {
         if scalar is .String {
@@ -1057,10 +1163,10 @@ priv fn sg_decode_expr(
         return "u_dec_${name}($value_expr)"
     }
     // Array
-    ctr += 1
-    let helper_name: str = "u_dec_arr_$ctr"
+    arr_ctr += 1
+    let helper_name: str = "u_dec_arr_$arr_ctr"
     if r is .Array { elem, .. } {
-        sg_emit_array_decoder_helper(mut helpers, helper_name.clone(), elem, mut ctr)
+        sg_emit_array_decoder_helper(mut helpers, helper_name.clone(), elem.clone(), mut arr_ctr)
     }
     "${helper_name}($value_expr)"
 }
@@ -1071,6 +1177,7 @@ priv fn sg_emit_object_decoder(
     type_name: str,
     fields: Vec<StructField>,
     mut helpers: Code,
+    mut arr_ctr: u64,
 ) {
     out.line("priv fn $fn_name(v: std.json.Value) -> Option<$type_name> {")
     out.indent += 1
@@ -1084,12 +1191,12 @@ priv fn sg_emit_object_decoder(
         let bt: str = sg_ref_blood_type(f.ty.clone())
         out.line("if u_get(v.clone(), ${str_literal(f.name.clone())}) is .Some(u_fv_$fid) {")
         out.indent += 1
-        let expr: str = sg_decode_expr(f.ty.clone(), "u_fv_$fid.clone()", mut helpers, mut mut_ctr)
+        let expr: str = sg_decode_expr(f.ty.clone(), "u_fv_$fid.clone()", mut helpers, mut arr_ctr)
         out.line("let u_de_$fid: Option<$bt> = $expr")
         out.line("match move u_de_$fid {")
         out.indent += 1
         out.line(".Some(x) => out.${f.ident} = .Some(x)")
-        out.line(".None => ()")
+        out.line(".None => return .None")
         out.indent -= 1
         out.line("}")
         out.indent -= 1
@@ -1148,7 +1255,12 @@ priv fn sg_emit_enum_decoder(mut out: Code, td: StructTypeDef) {
     out.line("")
 }
 
-priv fn sg_emit_union_decoder(mut out: Code, td: StructTypeDef, mut helpers: Code) {
+priv fn sg_emit_union_decoder(
+    mut out: Code,
+    td: StructTypeDef,
+    mut helpers: Code,
+    mut arr_ctr: u64,
+) {
     out.line("priv fn u_dec_${td.name}(v: std.json.Value) -> Option<${td.name}> {")
     out.indent += 1
     out.line("if !(v is .Object) { return .None }")
@@ -1183,10 +1295,16 @@ priv fn sg_emit_union_decoder(mut out: Code, td: StructTypeDef, mut helpers: Cod
                 mut_ctr += 1
                 let fid: u64 = mut_ctr
                 let bt: str = sg_ref_blood_type(f.ty.clone())
-                let expr: str = sg_decode_expr(f.ty.clone(), "u_fv_$fid.clone()", mut helpers, mut mut_ctr)
+                let expr: str = sg_decode_expr(f.ty.clone(), "u_fv_$fid.clone()", mut helpers, mut arr_ctr)
                 out.line("let u_vf_$fid: Option<$bt> = if u_get(v.clone(), ${str_literal(f.name.clone())}) is .Some(u_fv_$fid) {")
                 out.indent += 1
-                out.line("$expr")
+                out.line("let u_vr_$fid: Option<$bt> = $expr")
+                out.line("match move u_vr_$fid {")
+                out.indent += 1
+                out.line(".Some(u_v) => .Some(u_v)")
+                out.line(".None => return .None")
+                out.indent -= 1
+                out.line("}")
                 out.indent -= 1
                 out.line("} else {")
                 out.indent += 1
@@ -1265,6 +1383,7 @@ pub fn sg_emit_structural_functions(
     sg_emit_object_validator(mut out, "u_sv_root", spec.root.clone())
 
     // Decoders.
+    let arr_ctr: u64 = 0
     for i in 0..spec.types.len() {
         let td: StructTypeDef = spec.types[i].clone()
         if td.alias_ref.len() > 0 {
@@ -1280,7 +1399,14 @@ pub fn sg_emit_structural_functions(
             continue
         }
         if td.kind is .Object {
-            sg_emit_object_decoder(mut out, "u_dec_${td.name}", td.name.clone(), td.fields.clone(), mut mut_helpers)
+            sg_emit_object_decoder(
+                mut out,
+                "u_dec_${td.name}",
+                td.name.clone(),
+                td.fields.clone(),
+                mut mut_helpers,
+                mut arr_ctr,
+            )
         }
     }
     for i in 0..spec.types.len() {
@@ -1289,10 +1415,17 @@ pub fn sg_emit_structural_functions(
             continue
         }
         if td.kind is .Union {
-            sg_emit_union_decoder(mut out, td, mut mut_helpers)
+            sg_emit_union_decoder(mut out, td, mut mut_helpers, mut arr_ctr)
         }
     }
-    sg_emit_object_decoder(mut out, "u_dec_${fields_name}", fields_name.clone(), spec.root.clone(), mut mut_helpers)
+    sg_emit_object_decoder(
+        mut out,
+        "u_dec_${fields_name}",
+        fields_name.clone(),
+        spec.root.clone(),
+        mut mut_helpers,
+        mut arr_ctr,
+    )
 
     // Array helper functions.
     sg_code_append(mut out, mut_helpers)

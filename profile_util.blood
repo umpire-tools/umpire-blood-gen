@@ -113,11 +113,195 @@ pub fn ju_number_f64(v: std.json.Value) -> Option<f64> {
     .None
 }
 
-pub fn ju_is_integral_number(v: std.json.Value) -> bool {
-    if ju_number_f64(v.clone()) is .Some(n) {
-        return std.f64.is_finite(n) && n == std.f64.floor(n)
+/// ju_int_text_parts splits a JSON number literal into its exact integer value,
+/// whether it is mathematically an integer, and whether it lies within the
+/// JavaScript safe-integer range [-9007199254740991, 9007199254740991].
+pub fn ju_int_text_parts(raw: str) -> (i64, bool, bool) {
+    let s0: str = raw.trim().clone()
+    if s0.len() == 0 {
+        return (0i64, false, false)
     }
-    false
+    let negative: bool = s0.byte(0) == '-'
+    let mant_start: u64 = if negative { 1 } else { 0 }
+    if mant_start >= s0.len() {
+        return (0i64, false, false)
+    }
+    let rest: str = s0[mant_start..].clone()
+    let e_idx: i64 = -1
+    for i in 0..rest.len() {
+        let c: u8 = rest.byte(i)
+        if c == 'e' || c == 'E' {
+            e_idx = i.to_i64()
+            break
+        }
+    }
+    let has_exp: bool = e_idx >= 0
+    let mant: str = if has_exp {
+        rest[0..e_idx.to_u64()].clone()
+    } else {
+        rest.clone()
+    }
+    let exp_text: str = if has_exp {
+        rest[(e_idx.to_u64() + 1)..].clone()
+    } else {
+        ""
+    }
+    let b = std.text.Builder.new()
+    let seen_dot: bool = false
+    let frac: i64 = 0
+    for i in 0..mant.len() {
+        let c: u8 = mant.byte(i)
+        if c == '.' {
+            seen_dot = true
+            continue
+        }
+        if c < '0' || c > '9' {
+            return (0i64, false, false)
+        }
+        b.push_ascii(std.text.Ascii(c))
+        if seen_dot {
+            frac += 1
+        }
+    }
+    let digits: str = b.finish()
+    if digits.len() == 0 {
+        return (0i64, false, false)
+    }
+    let all_zero: bool = true
+    for i in 0..digits.len() {
+        if digits.byte(i) != '0' {
+            all_zero = false
+            break
+        }
+    }
+    let exponent: i64 = 0
+    if has_exp {
+        let exp_neg: bool = exp_text.len() > 0 && exp_text.byte(0) == '-'
+        let exp_ok: bool = exp_text.len() > 0
+        let pos: u64 = if exp_text.len() > 0
+            && (exp_text.byte(0) == '-' || exp_text.byte(0) == '+') {
+            1
+        } else {
+            0
+        }
+        if pos >= exp_text.len() {
+            exp_ok = false
+        }
+        let exp_mag: u64 = 0
+        if exp_ok {
+            for i in pos..exp_text.len() {
+                let c: u8 = exp_text.byte(i)
+                if c < '0' || c > '9' {
+                    exp_ok = false
+                    break
+                }
+                let d: u64 = (c - '0').to_u64()
+                if exp_mag > (std.u64.MAX - d) / 10 {
+                    exp_ok = false
+                    break
+                }
+                exp_mag = exp_mag * 10 + d
+            }
+        }
+        if !exp_ok {
+            if all_zero {
+                return (0i64, true, true)
+            }
+            if exp_neg {
+                return (0i64, false, false)
+            }
+            return (0i64, true, false)
+        }
+        if exp_neg {
+            if exp_mag > 4096 {
+                if all_zero {
+                    return (0i64, true, true)
+                }
+                return (0i64, false, false)
+            }
+            exponent = -exp_mag.to_i64()
+        } else {
+            if exp_mag > 4096 {
+                return (0i64, true, false)
+            }
+            exponent = exp_mag.to_i64()
+        }
+    }
+    let first: u64 = digits.len()
+    for i in 0..digits.len() {
+        if digits.byte(i) != '0' {
+            first = i
+            break
+        }
+    }
+    if first == digits.len() {
+        return (0i64, true, true)
+    }
+    let sig: str = digits[first..].clone()
+    let exponent_eff: i64 = exponent - frac
+    let slen: i64 = sig.len().to_i64()
+    if exponent_eff >= 0 {
+        let total: i64 = slen + exponent_eff
+        if total > 16 {
+            return (0i64, true, false)
+        }
+        let value: i64 = 0
+        for i in 0..sig.len() {
+            let d: i64 = (sig.byte(i) - '0').to_i64()
+            value = value * 10 + d
+        }
+        let p: i64 = 0
+        while p < exponent_eff {
+            value = value * 10
+            p += 1
+        }
+        if negative {
+            value = -value
+        }
+        if value < -9007199254740991 || value > 9007199254740991 {
+            return (0i64, true, false)
+        }
+        return (value, true, true)
+    }
+    let k: i64 = -exponent_eff
+    if k >= slen {
+        return (0i64, false, false)
+    }
+    let split_i: i64 = slen - k
+    let split: u64 = split_i.to_u64()
+    for i in split..sig.len() {
+        if sig.byte(i) != '0' {
+            return (0i64, false, false)
+        }
+    }
+    if split_i > 16 {
+        return (0i64, true, false)
+    }
+    let head: str = sig[0..split].clone()
+    let value: i64 = 0
+    for i in 0..head.len() {
+        let d: i64 = (head.byte(i) - '0').to_i64()
+        value = value * 10 + d
+    }
+    if negative {
+        value = -value
+    }
+    if value < -9007199254740991 || value > 9007199254740991 {
+        return (0i64, true, false)
+    }
+    (value, true, true)
+}
+
+pub fn ju_int_parts(v: std.json.Value) -> (i64, bool, bool) {
+    if v is .Number { value: n } {
+        return ju_int_text_parts(n.text.clone())
+    }
+    (0i64, false, false)
+}
+
+pub fn ju_is_integral_number(v: std.json.Value) -> bool {
+    let (_, ok, _) = ju_int_parts(v)
+    ok
 }
 
 pub fn ju_is_finite_number(v: std.json.Value) -> bool {
@@ -130,13 +314,8 @@ pub fn ju_is_finite_number(v: std.json.Value) -> bool {
 /// ju_is_safe_integer reports whether v is a JSON integer in the JavaScript
 /// safe-integer range [-9007199254740991, 9007199254740991].
 pub fn ju_is_safe_integer(v: std.json.Value) -> bool {
-    if ju_number_f64(v) is .Some(n) {
-        if !std.f64.is_finite(n) || n != std.f64.floor(n) {
-            return false
-        }
-        return n >= -9007199254740991.0 && n <= 9007199254740991.0
-    }
-    false
+    let (_, ok, safe) = ju_int_parts(v)
+    ok && safe
 }
 
 /// ju_is_safe_number reports whether v is a finite JSON number within the
@@ -153,13 +332,11 @@ pub fn ju_is_safe_number(v: std.json.Value) -> bool {
 
 /// ju_count_ok returns (valid, safe) for a non-negative integer count keyword.
 pub fn ju_count_ok(v: std.json.Value) -> (bool, bool) {
-    if ju_number_f64(v) is .Some(n) {
-        if !std.f64.is_finite(n) || n != std.f64.floor(n) || n < 0.0 {
-            return (false, false)
-        }
-        return (true, n <= 9007199254740991.0)
+    let (iv, ok, safe) = ju_int_parts(v)
+    if !ok || iv < 0 {
+        return (false, false)
     }
-    (false, false)
+    (true, safe)
 }
 
 pub fn ju_is_primitive(v: std.json.Value) -> bool {

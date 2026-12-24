@@ -131,7 +131,11 @@ pub fn main() -> u8 needs { std.sys.Host } {
             }
         }
     } else if composed_mode {
-        let vs_res: Result<str, str> = read_file_text(opts.value_schema_path.clone())
+        let vs_res: Result<str, str> = if opts.value_schema_path == "-" {
+            read_stdin_text()
+        } else {
+            read_file_text(opts.value_schema_path.clone())
+        }
         if vs_res is .Err(msg) {
             std.sys.Stdio.eprintln("error: $msg")
             return 1

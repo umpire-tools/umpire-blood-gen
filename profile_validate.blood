@@ -630,19 +630,14 @@ priv fn pv_literal_matches_type(v: std.json.Value, schema_type: str) -> (bool, b
     }
     if schema_type == "integer" {
         if v is .Number { .. } {
-            if ju_number_f64(v) is .Some(n) {
-                if !std.f64.is_finite(n) {
-                    return (false, false)
-                }
-                if n != std.f64.floor(n) {
-                    return (false, false)
-                }
-                if n < -9007199254740991.0 || n > 9007199254740991.0 {
-                    return (false, true)
-                }
-                return (true, false)
+            let (_, ok, safe) = ju_int_parts(v)
+            if !ok {
+                return (false, false)
             }
-            return (false, false)
+            if !safe {
+                return (false, true)
+            }
+            return (true, false)
         }
         return (false, false)
     }
@@ -742,13 +737,13 @@ priv fn pv_validate_one_of(
     let seen_values: Vec<str> = []
     let invalid_disc: bool = false
     let branch_objects: Vec<bool> = []
-    let branch_const_names: Vec<Vec<str>> = []
+    let branch_untyped_names: Vec<Vec<str>> = []
     for bi in 0..branches.len() {
         let br: std.json.Value = branches[bi].clone()
         if !(br is .Object) {
             invalid_disc = true
             branch_objects.push(false)
-            branch_const_names.push([])
+            branch_untyped_names.push([])
             continue
         }
         branch_objects.push(true)
@@ -756,7 +751,7 @@ priv fn pv_validate_one_of(
         let req_opt: Option<Vec<str>> = pv_parse_string_array_opt(ju_obj_get(br.clone(), "required"))
         if !(props is .Object) || req_opt is .None {
             invalid_disc = true
-            branch_const_names.push([])
+            branch_untyped_names.push([])
             continue
         }
         let required: Vec<str> = req_opt ?? []
@@ -783,7 +778,13 @@ priv fn pv_validate_one_of(
                 }
             }
         }
-        branch_const_names.push(const_names)
+        let untyped_names: Vec<str> = []
+        if candidates.len() == 1 {
+            untyped_names.push(candidates[0].clone())
+        } else if candidates.len() == 0 && const_names.len() == 1 {
+            untyped_names.push(const_names[0].clone())
+        }
+        branch_untyped_names.push(untyped_names)
         if candidates.len() != 1 {
             invalid_disc = true
             continue
@@ -811,7 +812,7 @@ priv fn pv_validate_one_of(
     }
     for bi in 0..branches.len() {
         let untyped: Vec<str> = if branch_objects.len() > bi && branch_objects[bi] {
-            branch_const_names[bi].clone()
+            branch_untyped_names[bi].clone()
         } else {
             []
         }
@@ -1027,13 +1028,14 @@ priv fn pv_walk_symbols(
                 continue
             }
             let wire: str = pv_union_discriminator_wire(br.clone())
-            let suffix: str = to_pascal(wire)
+            let suffix: str = to_pascal(wire.clone())
+            let branch_name: str = union_branch_type_name(hint, wire)
             let branch_path: str = "${path}/oneOf/$bi"
-            pv_add_symbol(mut symbols, mut issues, "${hint}Value${suffix}", branch_path.clone())
+            pv_add_symbol(mut symbols, mut issues, branch_name.clone(), branch_path.clone())
             pv_add_symbol(mut symbols, mut issues, "${hint}Kind${suffix}", branch_path.clone())
             pv_walk_symbol_properties(
                 br,
-                "${hint}Value${suffix}",
+                branch_name,
                 branch_path,
                 mut symbols,
                 mut issues,
@@ -1089,16 +1091,10 @@ priv fn pv_walk_symbols(
 
 pub fn pv_validate_go_schema_names(root: std.json.Value) -> Vec<DefinitionIssue> {
     let issues: Vec<DefinitionIssue> = []
-    let symbols: Vec<(str, str)> = []
-    let _ = symbols
     if !(root is .Object) {
         return issues
     }
-    let schema_type_walk: Vec<(str, str)> = []
-    let _ = schema_type_walk
     // Property-local naming checks (invalid identifiers and conversions).
-    let keys: Vec<str> = ju_sorted_keys(root.clone())
-    let _ = keys
     pv_validate_names_recursive(root.clone(), "/valueSchema", mut issues)
     if ju_obj_get(root.clone(), "$$defs") is .Some(defs_val) {
         if defs_val is .Object {
@@ -1235,6 +1231,19 @@ priv fn pv_resolve_local_schema_type(prop: std.json.Value, defs: std.json.Value)
                 return s.clone()
             }
             return ""
+        }
+        if ju_obj_has(cur.clone(), "oneOf") {
+            if ju_obj_get(cur.clone(), "oneOf") is .Some(ov) {
+                if ov is .List { items } {
+                    let branches: Vec<std.json.Value> = []
+                    for i in 0..items.len() {
+                        branches.push(items[i].clone())
+                    }
+                    if pv_tagged_union_discriminator(branches) is .Some(_) {
+                        return "object"
+                    }
+                }
+            }
         }
         let ref_str: str = ""
         if ju_obj_get(cur.clone(), "$$ref") is .Some(rv) {

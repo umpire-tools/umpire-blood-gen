@@ -12,38 +12,78 @@ priv fn pf_base_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.I
     "spec/profiles/conformance"
 }
 
-/// pf_definition_issues_match reports whether the actual issue set equals the
-/// expected JSON list of { code, path } objects, comparing in both directions.
+/// pf_definition_issues_match reports whether the actual issue multiset equals
+/// the expected JSON list of { code, path } objects, matching each expected
+/// entry at most once.
 priv fn pf_definition_issues_match(actual: Vec<DefinitionIssue>, expected: std.json.Value) -> bool {
     if expected is .List { items: exp_items } {
         if exp_items.len() != actual.len() {
             return false
         }
+        let matched: Vec<bool> = []
+        for j in 0..exp_items.len() {
+            matched.push(false)
+        }
         for i in 0..actual.len() {
             let a: DefinitionIssue = actual[i]
             let found: bool = false
             for j in 0..exp_items.len() {
+                if matched[j] {
+                    continue
+                }
                 if exp_items[j] is .Object { keys, values } {
-                let code_ok: bool = false
-                let path_ok: bool = false
-                for k in 0..keys.len() {
-                    if keys[k] == "code" && values[k] is .Str { value: s } {
-                        if s == a.code {
-                            code_ok = true
+                    let code_ok: bool = false
+                    let path_ok: bool = false
+                    for k in 0..keys.len() {
+                        if keys[k] == "code" && values[k] is .Str { value: s } {
+                            if s == a.code {
+                                code_ok = true
+                            }
+                        }
+                        if keys[k] == "path" && values[k] is .Str { value: s } {
+                            if s == a.path {
+                                path_ok = true
+                            }
                         }
                     }
-                    if keys[k] == "path" && values[k] is .Str { value: s } {
-                        if s == a.path {
-                            path_ok = true
-                        }
+                    if code_ok && path_ok {
+                        found = true
+                        matched[j] = true
+                        break
                     }
                 }
-                if code_ok && path_ok {
-                    found = true
-                }
-            }
             }
             if !found {
+                return false
+            }
+        }
+        return true
+    }
+    false
+}
+
+priv fn pf_expected_definition_issues_valid(expected: std.json.Value) -> bool {
+    if expected is .List { items } {
+        if items.len() == 0 {
+            return false
+        }
+        for i in 0..items.len() {
+            if !(items[i] is .Object) {
+                return false
+            }
+            let code_ok: bool = false
+            let path_ok: bool = false
+            if items[i] is .Object { keys, values } {
+                for k in 0..keys.len() {
+                    if keys[k] == "code" && values[k] is .Str { .. } {
+                        code_ok = true
+                    }
+                    if keys[k] == "path" && values[k] is .Str { .. } {
+                        path_ok = true
+                    }
+                }
+            }
+            if !code_ok || !path_ok {
                 return false
             }
         }
@@ -137,24 +177,61 @@ priv fn pf_runner_main_template() -> str {
     b.push_line(r#"                } else {"#)
     b.push_line(r#"                    """#)
     b.push_line(r#"                }"#)
-    b.push_line(r#"                let values_val: std.json.Value = field_value(case_val.clone(), "values") ?? empty_object()"#)
+    b.push_line(r#"                let values_opt: Option<std.json.Value> = field_value(case_val.clone(), "values")"#)
+    b.push_line(r#"                if values_opt is .None {"#)
+    b.push_line(r#"                    failures += 1"#)
+    b.push_line(r#"                    std.sys.Stdio.write_out("FAIL __FIXTURE_ID__ ${case_id} malformed: missing values\n")?"#)
+    b.push_line(r#"                }"#)
+    b.push_line(r#"                let values_val: std.json.Value = values_opt ?? empty_object()"#)
     b.push_line(r#"                let values_json: str = std.json.Value.encode(values_val)"#)
     b.push_line(r#"                let issues: Vec<StructuralIssue> = validate___SNAKE___json(values_json)"#)
     b.push_line(r#"                let actual_issues: std.json.Value = issues_to_value(issues)"#)
-    b.push_line(r#"                let expected_struct: std.json.Value = field_value(case_val.clone(), "expectedStructure") ?? .Null"#)
-    b.push_line(r#"                let expected_valid: bool = match field_value(expected_struct.clone(), "valid") {"#)
-    b.push_line(r#"                    .Some(v) => v is .Bool { value: b } && b"#)
-    b.push_line(r#"                    .None => false"#)
+    b.push_line(r#"                let expected_struct_opt: Option<std.json.Value> = field_value(case_val.clone(), "expectedStructure")"#)
+    b.push_line(r#"                let expected_valid_ok: bool = false"#)
+    b.push_line(r#"                let expected_valid: bool = false"#)
+    b.push_line(r#"                let expected_issues_ok: bool = false"#)
+    b.push_line(r#"                let expected_issues: std.json.Value = .Null"#)
+    b.push_line(r#"                if expected_struct_opt is .Some(es) {"#)
+    b.push_line(r#"                    if field_value(es.clone(), "valid") is .Some(v) {"#)
+    b.push_line(r#"                        if v is .Bool { value: b } {"#)
+    b.push_line(r#"                            expected_valid_ok = true"#)
+    b.push_line(r#"                            expected_valid = b"#)
+    b.push_line(r#"                        }"#)
+    b.push_line(r#"                    }"#)
+    b.push_line(r#"                    if field_value(es.clone(), "issues") is .Some(iv) {"#)
+    b.push_line(r#"                        if iv is .List { .. } {"#)
+    b.push_line(r#"                            expected_issues_ok = true"#)
+    b.push_line(r#"                            expected_issues = iv.clone()"#)
+    b.push_line(r#"                        }"#)
+    b.push_line(r#"                    }"#)
     b.push_line(r#"                }"#)
-    b.push_line(r#"                let expected_issues: std.json.Value = field_value(expected_struct.clone(), "issues") ?? .Null"#)
-    b.push_line(r#"                let struct_ok: bool = expected_valid == (issues.len() == 0) && json_equal_ci(actual_issues.clone(), expected_issues.clone())"#)
-    b.push_line(r#"                if !struct_ok {"#)
+    b.push_line(r#"                if !expected_valid_ok {"#)
     b.push_line(r#"                    failures += 1"#)
-    b.push_line(r#"                    std.sys.Stdio.write_out("FAIL __FIXTURE_ID__ ${case_id} structure:\n  expected_valid: ${expected_valid}\n  expected_issues: ${std.json.Value.encode(expected_issues)}\n  actual_issues:   ${std.json.Value.encode(actual_issues)}\n")?"#)
+    b.push_line(r#"                    std.sys.Stdio.write_out("FAIL __FIXTURE_ID__ ${case_id} malformed: expectedStructure.valid must be a boolean\n")?"#)
+    b.push_line(r#"                }"#)
+    b.push_line(r#"                if !expected_issues_ok {"#)
+    b.push_line(r#"                    failures += 1"#)
+    b.push_line(r#"                    std.sys.Stdio.write_out("FAIL __FIXTURE_ID__ ${case_id} malformed: expectedStructure.issues must be a list\n")?"#)
+    b.push_line(r#"                }"#)
+    b.push_line(r#"                if expected_valid_ok && expected_issues_ok {"#)
+    b.push_line(r#"                    let struct_ok: bool = expected_valid == (issues.len() == 0) && json_equal_ci(actual_issues.clone(), expected_issues.clone())"#)
+    b.push_line(r#"                    if !struct_ok {"#)
+    b.push_line(r#"                        failures += 1"#)
+    b.push_line(r#"                        std.sys.Stdio.write_out("FAIL __FIXTURE_ID__ ${case_id} structure:\n  expected_valid: ${expected_valid}\n  expected_issues: ${std.json.Value.encode(expected_issues)}\n  actual_issues:   ${std.json.Value.encode(actual_issues)}\n")?"#)
+    b.push_line(r#"                    }"#)
     b.push_line(r#"                }"#)
     b.push_line(r#"                if expected_valid {"#)
     b.push_line(r#"                    if field_value(case_val.clone(), "expectedAvailability") is .Some(ea) {"#)
     b.push_line(r#"                        let conds_val: std.json.Value = field_value(case_val.clone(), "conditions") ?? empty_object()"#)
+    b.push_line(r#"                        let prev: Option<__FIELDS__> = if field_value(case_val.clone(), "prev") is .Some(pv) {"#)
+    b.push_line(r#"                            if pv is .Null {"#)
+    b.push_line(r#"                                .None"#)
+    b.push_line(r#"                            } else {"#)
+    b.push_line(r#"                                .Some(__FIELDS__.from_json_object(pv))"#)
+    b.push_line(r#"                            }"#)
+    b.push_line(r#"                        } else {"#)
+    b.push_line(r#"                            .None"#)
+    b.push_line(r#"                        }"#)
     b.push_line(r#"                        let f_res: Result<__FIELDS__, Error> = try decode___SNAKE__(values_json)"#)
     b.push_line(r#"                        match f_res {"#)
     b.push_line(r#"                            .Ok(f) => {"#)
@@ -163,7 +240,7 @@ priv fn pf_runner_main_template() -> str {
     b.push_line(r#"                                } else {"#)
     b.push_line(r#"                                    __COND__.default()"#)
     b.push_line(r#"                                }"#)
-    b.push_line(r#"                                let check_res: Result<__AVAIL__, Error> = try check(f, c, .None)"#)
+    b.push_line(r#"                                let check_res: Result<__AVAIL__, Error> = try check(f, c, prev)"#)
     b.push_line(r#"                                match check_res {"#)
     b.push_line(r#"                                    .Ok(avail) => {"#)
     b.push_line(r#"                                        let actual: std.json.Value = __AVAIL__.to_value(avail)"#)
@@ -184,6 +261,9 @@ priv fn pf_runner_main_template() -> str {
     b.push_line(r#"                            }"#)
     b.push_line(r#"                        }"#)
     b.push_line(r#"                    }"#)
+    b.push_line(r#"                } else if expected_valid_ok && field_value(case_val.clone(), "expectedAvailability") is .Some(_) {"#)
+    b.push_line(r#"                    failures += 1"#)
+    b.push_line(r#"                    std.sys.Stdio.write_out("FAIL __FIXTURE_ID__ ${case_id} malformed: expectedAvailability is not allowed for an invalid structure case\n")?"#)
     b.push_line(r#"                }"#)
     b.push_line(r#"            }"#)
     b.push_line(r#"        }"#)
@@ -318,6 +398,10 @@ priv fn pf_run_positive_fixture(
 
 priv fn pf_run_definition_failure(failure: std.json.Value) -> Option<str> {
     let fid: str = conf_string_field(failure.clone(), "id")
+    let expected_issues: std.json.Value = conf_value_field(failure.clone(), "expectedDefinitionIssues") ?? .Null
+    if !pf_expected_definition_issues_valid(expected_issues.clone()) {
+        return .Some("FAIL $fid: malformed expectedDefinitionIssues (must be a non-empty list of {code, path})")
+    }
     let profile_val: std.json.Value = conf_value_field(failure.clone(), "profile") ?? .Null
     let profile_json: str = std.json.Value.encode(profile_val)
     let cfg: Config = Config {
@@ -332,12 +416,12 @@ priv fn pf_run_definition_failure(failure: std.json.Value) -> Option<str> {
             .Some("FAIL $fid: expected generate_profile to fail closed, but it succeeded")
         }
         .Err(err) => {
-            if pf_definition_issues_match(err.issues.clone(), conf_value_field(failure.clone(), "expectedDefinitionIssues") ?? .Null) {
+            if pf_definition_issues_match(err.issues.clone(), expected_issues.clone()) {
                 .None
             } else {
                 let b = std.text.Builder.new()
                 b.push_str("FAIL $fid: definition issues mismatch\n  expected: ")
-                b.push_str(std.json.Value.encode(conf_value_field(failure, "expectedDefinitionIssues") ?? .Null))
+                b.push_str(std.json.Value.encode(expected_issues.clone()))
                 b.push_str("\n  actual:   [")
                 for i in 0..err.issues.len() {
                     if i > 0 {
@@ -369,6 +453,9 @@ test "profile v1 conformance" {
         let positive_cases_passed: u64 = 0
         if conf_value_field(index_val.clone(), "fixtures") is .Some(fv) {
             if fv is .List { items: fitems } {
+                if fitems.len() == 0 {
+                    fails.push("FAIL profile conformance index: fixtures must not be empty")
+                }
                 let fview = fitems.view_of()
                 for i in 0..fview.len() {
                     let entry: std.json.Value = fview[i].clone()
@@ -389,6 +476,9 @@ test "profile v1 conformance" {
                     } else {
                         fails.push("FAIL fixture $fixture_id: cases must be an array")
                     }
+                    if case_count == 0 {
+                        fails.push("FAIL fixture $fixture_id: cases must not be empty")
+                    }
                     positive_cases += case_count
                     let detail: Option<str> = pf_run_positive_fixture(base, repo_root, entry)?
                     if detail is .Some(d) {
@@ -408,6 +498,9 @@ test "profile v1 conformance" {
         let failure_passed: u64 = 0
         if conf_value_field(index_val.clone(), "failures") is .Some(ffv) {
             if ffv is .List { items: ff_items } {
+                if ff_items.len() == 0 {
+                    fails.push("FAIL profile conformance index: failures must not be empty")
+                }
                 let ffview = ff_items.view_of()
                 for i in 0..ffview.len() {
                     let fentry: std.json.Value = ffview[i].clone()
@@ -416,6 +509,9 @@ test "profile v1 conformance" {
                     let failures_val: std.json.Value = std.json.Value.parse(failures_text)?
                     if conf_value_field(failures_val.clone(), "failures") is .Some(fcases) {
                         if fcases is .List { items: fcase_items } {
+                            if fcase_items.len() == 0 {
+                                fails.push("FAIL $failures_id: failures must not be empty")
+                            }
                             let cview = fcase_items.view_of()
                             for j in 0..cview.len() {
                                 let fcase: std.json.Value = cview[j].clone()
@@ -439,6 +535,24 @@ test "profile v1 conformance" {
         } else {
             fails.push("FAIL profile conformance index: failures must be an array")
         }
+        if positive_fixtures != 1 {
+            fails.push("FAIL profile conformance: expected 1 positive fixture, got ${positive_fixtures}")
+        }
+        if positive_cases != 21 {
+            fails.push("FAIL profile conformance: expected 21 positive cases, got ${positive_cases}")
+        }
+        if failure_cases != 55 {
+            fails.push("FAIL profile conformance: expected 55 definition failures, got ${failure_cases}")
+        }
+        if positive_passed != positive_fixtures {
+            fails.push("FAIL profile conformance: positive fixtures passed ${positive_passed}/${positive_fixtures}")
+        }
+        if positive_cases_passed != positive_cases {
+            fails.push("FAIL profile conformance: positive cases passed ${positive_cases_passed}/${positive_cases}")
+        }
+        if failure_passed != failure_cases {
+            fails.push("FAIL profile conformance: definition failures passed ${failure_passed}/${failure_cases}")
+        }
         std.sys.Stdio.write_out("profile conformance: positive fixtures ${positive_passed}/${positive_fixtures} (${positive_cases_passed}/${positive_cases} cases), definition failures ${failure_passed}/${failure_cases}\n")?
         if fails.len() > 0 {
             for i in 0..fails.len() {
@@ -446,6 +560,9 @@ test "profile v1 conformance" {
             }
         }
         assert fails.len() == 0
+        assert positive_fixtures >= 1
+        assert positive_cases >= 1
+        assert failure_cases >= 1
     }
 }
 
@@ -533,5 +650,183 @@ test "profile parse errors and composed mode" {
             }
         }
         assert fails.len() == 0
+    }
+}
+
+test "profile definition issues match as a multiset" {
+    let actual: Vec<DefinitionIssue> = [
+        DefinitionIssue { code: "a", path: "/x" },
+        DefinitionIssue { code: "a", path: "/x" },
+    ]
+    let exp_aa: std.json.Value = std.json.Value.parse(r#"[{"code":"a","path":"/x"},{"code":"a","path":"/x"}]"#)?
+    let exp_ab: std.json.Value = std.json.Value.parse(r#"[{"code":"a","path":"/x"},{"code":"b","path":"/x"}]"#)?
+    assert pf_definition_issues_match(actual.clone(), exp_aa)
+    assert !pf_definition_issues_match(actual, exp_ab)
+    let bad_failure: std.json.Value = std.json.Value.parse(r#"{"id":"no-expected","profile":{}}"#)?
+    match pf_run_definition_failure(bad_failure) {
+        .Some(text) => assert text.contains("malformed expectedDefinitionIssues"),
+        .None => assert false,
+    }
+}
+
+priv fn pf_zero_dep_profile_json() -> str {
+    r#"{"$schema":"https://spec.umpire.tools/profiles/json-schema/v1/profile.schema.json","profileVersion":1,"valueSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"matrix":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"cells":{"type":"array","items":{"type":"array","items":{"type":"object","properties":{"v":{"type":"string"}},"required":[],"additionalProperties":false}}},"code":{"type":"integer","enum":[1,2,3]},"codes":{"type":"array","items":{"type":"integer","enum":[4,5]}},"alpha":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}},"required":[],"additionalProperties":false},"beta":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}},"required":[],"additionalProperties":false},"cost$usd":{"type":"string","minLength":2},"a\"b":{"type":"string","minLength":2},"c\\d":{"type":"string","minLength":2},"e~f":{"type":"string","minLength":2},"g/h":{"type":"string","minLength":2},"action":{"oneOf":[{"type":"object","properties":{"kind$tag":{"type":"string","const":"run","minLength":5},"command":{"type":"string"}},"required":["kind$tag"],"additionalProperties":false},{"type":"object","properties":{"kind$tag":{"const":"manual"},"instructions":{"type":"string"}},"required":["kind$tag"],"additionalProperties":false}]},"count":{"type":"integer"}},"required":["cost$usd"],"additionalProperties":false},"umpire":{"version":1,"fields":{"matrix":{},"cells":{},"code":{},"codes":{},"alpha":{},"beta":{},"cost$usd":{},"a\"b":{},"c\\d":{},"e~f":{},"g/h":{},"action":{},"count":{}},"rules":[]}}"#
+}
+
+priv fn pf_zero_dep_main_source() -> str {
+    join_source([
+r##"namespace fixture_pkg"##,
+r##""##,
+r##"priv fn has_issue(issues: Vec<StructuralIssue>, code: str, path: str) -> bool {"##,
+r##"    for i in 0..issues.len() {"##,
+r##"        if issues[i].code == code && issues[i].path == path { return true }"##,
+r##"    }"##,
+r##"    false"##,
+r##"}"##,
+r##""##,
+r##"pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, Error, std.json.Bad } {"##,
+r##"    let valid: str = r#"{"matrix":[[1,2.5],[3]],"cells":[[{"v":"a"}],[{"v":"b"},{"v":"c"}]],"code":2,"codes":[4,5],"alpha":{"tags":["x"]},"beta":{"tags":["y"]},"cost$usd":"ok","a\"b":"ok","c\\d":"ok","e~f":"ok","g/h":"ok","action":{"kind$tag":"manual","instructions":"go"},"count":1e3}"#"##,
+r##"    let issues: Vec<StructuralIssue> = validate_zero_dep_json(valid.clone())"##,
+r##"    if issues.len() != 0 { std.sys.Stdio.write_out("FAIL valid issues=${issues.len()}\n")?; return 1 }"##,
+r##"    let f: ZeroDepFields = decode_zero_dep(valid.clone())?"##,
+r##"    match f.code {"##,
+r##"        .Some(.Value2) => (),"##,
+r##"        _ => { std.sys.Stdio.write_out("FAIL code enum\n")?; return 1 },"##,
+r##"    }"##,
+r##"    match f.codes {"##,
+r##"        .Some(xs) => {"##,
+r##"            if xs.len() != 2 || xs[0].to_wire() != 4 || xs[1].to_wire() != 5 { std.sys.Stdio.write_out("FAIL codes enum\n")?; return 1 }"##,
+r##"        },"##,
+r##"        .None => { std.sys.Stdio.write_out("FAIL codes none\n")?; return 1 },"##,
+r##"    }"##,
+r##"    match f.matrix {"##,
+r##"        .Some(rows) => { if rows.len() != 2 || rows[0].len() != 2 || rows[1].len() != 1 { std.sys.Stdio.write_out("FAIL matrix\n")?; return 1 } },"##,
+r##"        .None => { std.sys.Stdio.write_out("FAIL matrix none\n")?; return 1 },"##,
+r##"    }"##,
+r##"    match f.cells {"##,
+r##"        .Some(rows) => { if rows.len() != 2 || rows[0].len() != 1 || rows[1].len() != 2 { std.sys.Stdio.write_out("FAIL cells\n")?; return 1 } },"##,
+r##"        .None => { std.sys.Stdio.write_out("FAIL cells none\n")?; return 1 },"##,
+r##"    }"##,
+r##"    match f.count {"##,
+r##"        .Some(n) => { if n != 1000 { std.sys.Stdio.write_out("FAIL count 1e3 ${n}\n")?; return 1 } },"##,
+r##"        .None => { std.sys.Stdio.write_out("FAIL count none\n")?; return 1 },"##,
+r##"    }"##,
+r##"    match f.action {"##,
+r##"        .Some(_) => (),"##,
+r##"        .None => { std.sys.Stdio.write_out("FAIL action none\n")?; return 1 },"##,
+r##"    }"##,
+r##"    let fav: ZeroDepFields = ZeroDepFields.from_json_object(std.json.Value.parse(valid)?)"##,
+r##"    match fav.matrix {"##,
+r##"        .Some(rows) => { if rows.len() != 2 || rows[0].len() != 2 { std.sys.Stdio.write_out("FAIL av matrix\n")?; return 1 } },"##,
+r##"        .None => { std.sys.Stdio.write_out("FAIL av matrix none\n")?; return 1 },"##,
+r##"    }"##,
+r##"    match fav.codes {"##,
+r##"        .Some(xs) => { if xs.len() != 2 || xs[0].to_wire() != 4 { std.sys.Stdio.write_out("FAIL av codes\n")?; return 1 } },"##,
+r##"        .None => { std.sys.Stdio.write_out("FAIL av codes none\n")?; return 1 },"##,
+r##"    }"##,
+r##"    match fav.code {"##,
+r##"        .Some(.Value2) => (),"##,
+r##"        _ => { std.sys.Stdio.write_out("FAIL av code enum\n")?; return 1 },"##,
+r##"    }"##,
+r##"    let c: ZeroDepConditions = ZeroDepConditions.default()"##,
+r##"    let av: ZeroDepAvailability = check(fav, c, .None)?"##,
+r##"    let _ = av"##,
+r##"    let badnum: str = r#"{"cost$usd":"ok","count":1.0000000000000001}"#"##,
+r##"    let bad_issues: Vec<StructuralIssue> = validate_zero_dep_json(badnum.clone())"##,
+r##"    if !has_issue(bad_issues, "type", "/count") { std.sys.Stdio.write_out("FAIL 1.0000000000000001 accepted\n")?; return 1 }"##,
+r##"    let bad_decode: Result<ZeroDepFields, Error> = try decode_zero_dep(badnum.clone())"##,
+r##"    if bad_decode.is_ok() { std.sys.Stdio.write_out("FAIL bad decode accepted\n")?; return 1 }"##,
+r##"    let fbad: ZeroDepFields = ZeroDepFields.from_json_object(std.json.Value.parse(badnum)?)"##,
+r##"    match fbad.count {"##,
+r##"        .Some(_) => { std.sys.Stdio.write_out("FAIL from_json_object accepted non-int\n")?; return 1 },"##,
+r##"        .None => (),"##,
+r##"    }"##,
+r##"    let f42: ZeroDepFields = decode_zero_dep(r#"{"cost$usd":"ok","count":42.0}"#)?"##,
+r##"    match f42.count { .Some(n) => { if n != 42 { std.sys.Stdio.write_out("FAIL 42.0\n")?; return 1 } }, .None => { std.sys.Stdio.write_out("FAIL 42 none\n")?; return 1 } }"##,
+r##"    let fz: ZeroDepFields = decode_zero_dep(r#"{"cost$usd":"ok","count":-0.0}"#)?"##,
+r##"    match fz.count { .Some(n) => { if n != 0 { std.sys.Stdio.write_out("FAIL -0.0\n")?; return 1 } }, .None => { std.sys.Stdio.write_out("FAIL -0 none\n")?; return 1 } }"##,
+r##"    let miss: Vec<StructuralIssue> = validate_zero_dep_json(r#"{}"#)"##,
+r##"    if !has_issue(miss, "required", "/cost$$usd") { std.sys.Stdio.write_out("FAIL required weird path\n")?; return 1 }"##,
+r##"    let weird: Vec<StructuralIssue> = validate_zero_dep_json(r#"{"cost$usd":"x","a\"b":"x","c\\d":"x","e~f":"x","g/h":"x"}"#)"##,
+r##"    if !has_issue(weird, "minLength", "/cost$$usd") || !has_issue(weird, "minLength", "/a\"b") || !has_issue(weird, "minLength", "/c\\d") || !has_issue(weird, "minLength", "/e~0f") || !has_issue(weird, "minLength", "/g~1h") {"##,
+r##"        std.sys.Stdio.write_out("FAIL weird paths\n")?; return 1"##,
+r##"    }"##,
+r##"    let disc: Vec<StructuralIssue> = validate_zero_dep_json(r#"{"cost$usd":"ok","action":{"kind$tag":"run","command":"x"}}"#)"##,
+r##"    if !has_issue(disc, "minLength", "/action/kind$$tag") { std.sys.Stdio.write_out("FAIL discriminator minLength\n")?; return 1 }"##,
+r##"    match u_dec_ZeroDepFields(std.json.Value.parse(r#"{"alpha":{"tags":"bad"}}"#)?) {"##,
+r##"        .Some(_) => { std.sys.Stdio.write_out("FAIL undecodable present accepted\n")?; return 1 },"##,
+r##"        .None => (),"##,
+r##"    }"##,
+r##"    std.sys.Stdio.write_out("PASS\n")?"##,
+r##"    0"##,
+r##"}"##,
+    ])
+}
+
+test "zero-dependency profile exercises arrays, enums, names, and integer text" {
+    provide { std.sys.Host } {
+        let repo_root: str = conf_find_repo_root()?
+        let cfg: Config = Config {
+            namespace_name: "fixture_pkg",
+            schema_name: "ZeroDep",
+            fields_name: .None,
+            conditions_name: .None,
+        }
+        let gen: Result<str, ProfileError> = try generate_profile(pf_zero_dep_profile_json(), cfg)
+        let source: str = match gen {
+            .Ok(s) => s,
+            .Err(_) => "",
+        }
+        assert source.len() > 0
+        assert !source.contains("u_valid_matches")
+        let td = std.r#test.TempDir.with_prefix("umpire-zero-dep")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let pkg_dir: str = td.join("pkg")?
+        pf_write_fixture_package(pkg_dir.clone(), source, pf_zero_dep_main_source(), false, repo_root)?
+        let manifest: str = std.sys.Fs.read_text("$pkg_dir/package.blood")?
+        assert !manifest.contains("deps")
+        assert !std.sys.Fs.exists("$pkg_dir/package.lock")?
+        let out: std.sys.Output = pf_run_fixture_package(pkg_dir)?
+        if !pf_output_is_ok(out.clone()) {
+            std.sys.Stdio.write_out("${pf_format_output_failure("zero-dep profile", out)}\n")?
+            assert false
+        }
+        assert out.stdout.contains("PASS")
+    }
+}
+
+priv fn pf_prev_fixture_json() -> str {
+    r#"{"fixtureVersion":1,"id":"prev-fixture","profile":{"$schema":"https://spec.umpire.tools/profiles/json-schema/v1/profile.schema.json","profileVersion":1,"valueSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"phoneRoute":{"type":"string"},"signalRoute":{"type":"string"}},"required":[],"additionalProperties":false},"umpire":{"version":1,"fields":{"phoneRoute":{},"signalRoute":{}},"rules":[{"type":"oneOf","group":"routing","branches":{"phone":["phoneRoute"],"signal":["signalRoute"]}}]}},"cases":[{"id":"prev-selects-new-branch","values":{"phoneRoute":"call","signalRoute":"wave"},"prev":{"phoneRoute":"call"},"expectedStructure":{"valid":true,"issues":[]},"expectedAvailability":{"phoneRoute":{"enabled":false,"required":false,"satisfied":true,"fair":true,"reason":"conflicts with signal strategy","reasons":["conflicts with signal strategy"]},"signalRoute":{"enabled":true,"required":false,"satisfied":true,"fair":true,"reason":null,"reasons":[]}}},{"id":"without-prev-first-branch","values":{"phoneRoute":"call","signalRoute":"wave"},"expectedStructure":{"valid":true,"issues":[]},"expectedAvailability":{"phoneRoute":{"enabled":true,"required":false,"satisfied":true,"fair":true,"reason":null,"reasons":[]},"signalRoute":{"enabled":false,"required":false,"satisfied":true,"fair":true,"reason":"conflicts with phone strategy","reasons":["conflicts with phone strategy"]}}}]}"#
+}
+
+priv fn pf_malformed_fixture_json() -> str {
+    r#"{"fixtureVersion":1,"id":"malformed-fixture","profile":{"$schema":"https://spec.umpire.tools/profiles/json-schema/v1/profile.schema.json","profileVersion":1,"valueSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"phoneRoute":{"type":"string"},"signalRoute":{"type":"string"}},"required":[],"additionalProperties":false},"umpire":{"version":1,"fields":{"phoneRoute":{},"signalRoute":{}},"rules":[]}},"cases":[{"id":"missing-values","expectedStructure":{"valid":true,"issues":[]}},{"id":"non-bool-valid","values":{"phoneRoute":"call"},"expectedStructure":{"valid":"yes","issues":[]}},{"id":"non-list-issues","values":{"phoneRoute":"call"},"expectedStructure":{"valid":true,"issues":{}}},{"id":"invalid-with-availability","values":{"phoneRoute":5},"expectedStructure":{"valid":false,"issues":[{"source":"json-schema","code":"type","path":"/phoneRoute"}]},"expectedAvailability":{"phoneRoute":{"enabled":true,"required":false,"satisfied":false,"fair":true,"reason":null,"reasons":[]},"signalRoute":{"enabled":true,"required":false,"satisfied":false,"fair":true,"reason":null,"reasons":[]}}}]}"#
+}
+
+test "profile conformance runner passes prev and rejects malformed expectations" {
+    provide { std.sys.Host } {
+        let repo_root: str = conf_find_repo_root()?
+        let td = std.r#test.TempDir.with_prefix("umpire-prev-runner")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base: str = std.r#test.TempDir.path(td)
+        std.sys.write_text("$base/prev-fixture.json", pf_prev_fixture_json())?
+        let prev_entry: std.json.Value = std.json.Value.parse(r#"{"id":"PrevFixture","path":"prev-fixture.json"}"#)?
+        let prev_detail: Option<str> = pf_run_positive_fixture(base.clone(), repo_root.clone(), prev_entry)?
+        if prev_detail is .Some(d) {
+            std.sys.Stdio.write_out("${d}\n")?
+            assert false
+        }
+        std.sys.write_text("$base/malformed-fixture.json", pf_malformed_fixture_json())?
+        let bad_entry: std.json.Value = std.json.Value.parse(r#"{"id":"MalformedFixture","path":"malformed-fixture.json"}"#)?
+        let bad_detail: Option<str> = pf_run_positive_fixture(base, repo_root, bad_entry)?
+        match bad_detail {
+            .None => assert false,
+            .Some(text) => {
+                assert text.contains("malformed: missing values")
+                assert text.contains("malformed: expectedStructure.valid must be a boolean")
+                assert text.contains("malformed: expectedStructure.issues must be a list")
+                assert text.contains("malformed: expectedAvailability is not allowed for an invalid structure case")
+            }
+        }
     }
 }

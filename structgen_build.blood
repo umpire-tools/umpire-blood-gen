@@ -322,14 +322,18 @@ priv fn sg_resolve_union(
             .None => fail Error { message: "oneOf union \"$hint\" branch lacks discriminator const" },
         }
         branch_wires.push(wire.clone())
-        let owner: str = "${hint}${safe_type(to_pascal(wire.clone()))}"
+        let owner: str = union_branch_type_name(hint, wire)
         let used: Vec<str> = []
         let br_fields: Vec<StructField> = []
         for ki in 0..props_keys.len() {
             let k: str = props_keys[ki].clone()
             let prop_val: std.json.Value = ju_obj_get(props, k) ?? .Null
             let ty: StructTypeRef = if k == discriminator {
-                .Enum { name: kind_name.clone(), scalar: .String, constraints: StructConstraints {} }
+                .Enum {
+                    name: kind_name.clone(),
+                    scalar: .String,
+                    constraints: sg_constraints(prop_val.clone()),
+                }
             } else {
                 let fhint: str = "${owner}${safe_type(to_pascal(k.clone()))}"
                 sg_resolve(prop_val, fhint, k, false, defs, mut types)?
@@ -409,7 +413,7 @@ priv fn sg_resolve(
             .Bool { .. } => .Bool,
             .Number { .. } => if ju_is_integral_number(cv.clone()) { .Int } else { .Number },
             .Str { .. } => .String,
-            _ => .String,
+            _ => fail Error { message: "untyped const at \"$hint\" is not a primitive scalar" },
         }
         return .Scalar { scalar: scalar, constraints: sg_constraints(node) }
     }

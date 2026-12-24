@@ -26,7 +26,7 @@ pub fn usage() -> str {
     b.push_line("  -i <path>              input .umpire.json path (use - for stdin)")
     b.push_line("  -profile <path>        JSON Schema Composition Profile v1 document (use - for stdin)")
     b.push_line("  --profile <path>       alias for -profile")
-    b.push_line("  -value-schema <path>   value-schema document for composed mode (with -i)")
+    b.push_line("  -value-schema <path>   value-schema document for composed mode (with -i; use - for stdin)")
     b.push_line("  --value-schema <path>  alias for -value-schema")
     b.push_line("  -o <dir>               output directory (default .)")
     b.push_line("  -output-file <path>    exact output file path (overrides -o + derived name)")
@@ -169,6 +169,15 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
         }
         i += 1
     }
+    if profile_path.len() > 0 && input_path.len() > 0 {
+        return .Err("ambiguous: -profile and -i cannot be used together")
+    }
+    if profile_path.len() > 0 && value_schema_path.len() > 0 {
+        return .Err("ambiguous: -profile already includes valueSchema, cannot use -value-schema")
+    }
+    if input_path == "-" && value_schema_path == "-" {
+        return .Err("ambiguous: -i - and -value-schema - cannot both read stdin")
+    }
     if input_path.len() == 0 && profile_path.len() == 0 {
         return .Err("missing required flag: -i (or -profile)")
     }
@@ -239,8 +248,10 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
 }
 
 pub fn writes_stdout(opts: CliOptions) -> bool {
-    let primary: str = if opts.profile_path.len() > 0 { opts.profile_path.clone() } else { opts.input_path.clone() }
-    primary == "-" && opts.output_file is .None && !opts.output_dir_set
+    let primary_stdin: bool = opts.profile_path == "-"
+        || opts.input_path == "-"
+        || opts.value_schema_path == "-"
+    primary_stdin && opts.output_file is .None && !opts.output_dir_set
 }
 
 pub fn default_output_name(opts: CliOptions) -> str {

@@ -188,6 +188,12 @@ pub fn safe_type(name: str) -> str {
     }
 }
 
+/// union_branch_type_name is the shared generated-type prefix for one tagged
+/// union branch, used by both symbol validation and structural construction.
+pub fn union_branch_type_name(hint: str, wire: str) -> str {
+    "${hint}${safe_type(to_pascal(wire))}"
+}
+
 /// unique_snake turns name into a valid identifier that is not in used.
 pub fn unique_snake(name: str, used: Vec<str>) -> str {
     let candidate: str = safe_snake(name)

@@ -40,6 +40,8 @@ pub fn emit_sat_helpers(mut out: Code, fields: Vec<FieldInfo>) {
         out.indent += 1
         if fi.strategy == "present" {
             out.line("v is .Some(_)")
+        } else if fi.ftype.storage is .Union { .. } {
+            out.line("v is .Some(_)")
         } else if kind is .String {
             if fi.ftype.storage is .Value {
                 out.line("match v {")

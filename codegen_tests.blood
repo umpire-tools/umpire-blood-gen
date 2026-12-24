@@ -43,6 +43,14 @@ priv fn generate_error_message(
     }
 }
 
+priv fn profile_issues_for(profile_json: str) -> Vec<DefinitionIssue> {
+    let res: Result<ProfileResult, Error> = try parse_profile(profile_json)
+    match res {
+        .Ok(r) => r.issues.clone(),
+        .Err(_) => [DefinitionIssue { code: "parseError", path: "" }],
+    }
+}
+
 priv fn find_repo_root_for_test() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     for cand in [".", "..", "../.."] {
         if std.sys.Fs.exists("$cand/package.lock")? && std.sys.Fs.exists("$cand/package.blood")? {
@@ -623,4 +631,125 @@ r#"}"#,
         let out: std.sys.Output = run_generated_program(schema, cfg, main_src)?
         assert_generated_ok("utf8 length regression", out)?
     }
+}
+
+test "CLI rejects conflicting modes and supports composed stdin" {
+    match parse_args(["-profile", "p.json", "-i", "u.json", "-ns", "ns"]) {
+        .Err(msg) => assert msg.contains("ambiguous"),
+        .Ok(_) => assert false,
+    }
+    match parse_args(["-profile", "p.json", "-value-schema", "v.json", "-ns", "ns"]) {
+        .Err(msg) => assert msg.contains("ambiguous"),
+        .Ok(_) => assert false,
+    }
+    match parse_args(["-i", "-", "-value-schema", "-", "-ns", "ns"]) {
+        .Err(msg) => assert msg.contains("ambiguous"),
+        .Ok(_) => assert false,
+    }
+    let composed_stdin: CliOptions = match parse_args(["-i", "u.umpire.json", "-value-schema", "-", "-ns", "ns"]) {
+        .Ok(o) => o,
+        .Err(_) => CliOptions {},
+    }
+    assert composed_stdin.value_schema_path == "-"
+    assert composed_stdin.schema_name == "U"
+    assert writes_stdout(composed_stdin.clone())
+
+    let composed_stdin_o: CliOptions = match parse_args(["-i", "u.umpire.json", "-value-schema", "-", "-ns", "ns", "-o", "/tmp/o"]) {
+        .Ok(o) => o,
+        .Err(_) => CliOptions {},
+    }
+    assert !writes_stdout(composed_stdin_o)
+
+    let composed_stdin_file: CliOptions = match parse_args(["-i", "u.umpire.json", "-value-schema", "-", "-ns", "ns", "-output-file", "/tmp/x.blood"]) {
+        .Ok(o) => o,
+        .Err(_) => CliOptions {},
+    }
+    assert !writes_stdout(composed_stdin_file)
+    assert output_file_path(composed_stdin_file) == "/tmp/x.blood"
+
+    let input_stdin_ok: CliOptions = match parse_args(["-i", "-", "-value-schema", "v.json", "-ns", "ns"]) {
+        .Ok(o) => o,
+        .Err(_) => CliOptions {},
+    }
+    assert writes_stdout(input_stdin_ok)
+
+    let both_files: CliOptions = match parse_args(["-i", "u.umpire.json", "-value-schema", "v.json", "-ns", "ns"]) {
+        .Ok(o) => o,
+        .Err(_) => CliOptions {},
+    }
+    assert !writes_stdout(both_files)
+}
+
+test "exact integer classification uses JSON number text" {
+    let p_precise: std.json.Value = std.json.Value.parse("1.0000000000000001")?
+    assert !ju_is_integral_number(p_precise.clone())
+    assert !ju_is_safe_integer(p_precise.clone())
+    let (_, ok_precise, safe_precise) = ju_int_parts(p_precise)
+    assert !ok_precise
+    assert !safe_precise
+
+    let p_exp: std.json.Value = std.json.Value.parse("1e3")?
+    assert ju_is_integral_number(p_exp.clone())
+    assert ju_is_safe_integer(p_exp.clone())
+    let (v_exp, ok_exp, safe_exp) = ju_int_parts(p_exp)
+    assert v_exp == 1000
+    assert ok_exp && safe_exp
+
+    let p_neg_zero: std.json.Value = std.json.Value.parse("-0.0")?
+    assert ju_is_integral_number(p_neg_zero.clone())
+    assert ju_is_safe_integer(p_neg_zero.clone())
+    let (v_neg_zero, ok_neg_zero, safe_neg_zero) = ju_int_parts(p_neg_zero)
+    assert v_neg_zero == 0 && ok_neg_zero && safe_neg_zero
+
+    let p_frac_int: std.json.Value = std.json.Value.parse("42.0")?
+    let (v_frac_int, ok_frac_int, safe_frac_int) = ju_int_parts(p_frac_int)
+    assert v_frac_int == 42 && ok_frac_int && safe_frac_int
+
+    let p_half: std.json.Value = std.json.Value.parse("1.5")?
+    assert !ju_is_integral_number(p_half.clone())
+    assert !ju_is_safe_integer(p_half)
+    let (_, ok_half, _) = ju_int_parts(std.json.Value.parse("1.5")?)
+    assert !ok_half
+
+    let p_big: std.json.Value = std.json.Value.parse("9007199254740992")?
+    assert ju_is_integral_number(p_big.clone())
+    assert !ju_is_safe_integer(p_big.clone())
+    let (_, ok_big, safe_big) = ju_int_parts(p_big)
+    assert ok_big && !safe_big
+
+    let p_max: std.json.Value = std.json.Value.parse("-9007199254740991")?
+    let (v_max, ok_max, safe_max) = ju_int_parts(p_max)
+    assert v_max == -9007199254740991 && ok_max && safe_max
+
+    let p_minus_exp: std.json.Value = std.json.Value.parse("10e-1")?
+    let (v_minus_exp, ok_minus_exp, safe_minus_exp) = ju_int_parts(p_minus_exp)
+    assert v_minus_exp == 1 && ok_minus_exp && safe_minus_exp
+
+    let p_huge_exp: std.json.Value = std.json.Value.parse("1e400")?
+    assert ju_is_integral_number(p_huge_exp.clone())
+    assert !ju_is_safe_integer(p_huge_exp.clone())
+    let (_, ok_huge, safe_huge) = ju_int_parts(p_huge_exp)
+    assert ok_huge && !safe_huge
+
+    let p_zero_huge_neg: std.json.Value = std.json.Value.parse("0e-5000")?
+    let (_, ok_zh, safe_zh) = ju_int_parts(p_zero_huge_neg)
+    assert ok_zh && safe_zh
+}
+
+test "profile validation restricts untyped const and resolves tagged union isEmpty" {
+    let bad_const: str = r#"{"$schema":"https://spec.umpire.tools/profiles/json-schema/v1/profile.schema.json","profileVersion":1,"valueSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"action":{"oneOf":[{"type":"object","properties":{"kind":{"const":"run"},"payload":{"const":null}},"required":["kind","payload"],"additionalProperties":false}]}},"required":[],"additionalProperties":false},"umpire":{"version":1,"fields":{"action":{}},"rules":[]}}"#
+    let issues_const: Vec<DefinitionIssue> = profile_issues_for(bad_const)
+    assert issues_const.len() == 1
+    assert issues_const[0].code == "invalidProfile"
+    assert issues_const[0].path == "/valueSchema/properties/action/oneOf/0/properties/payload"
+
+    let bad_empty: str = r#"{"$schema":"https://spec.umpire.tools/profiles/json-schema/v1/profile.schema.json","profileVersion":1,"valueSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"action":{"oneOf":[{"type":"object","properties":{"kind":{"const":"run"},"command":{"type":"string"}},"required":["kind"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"manual"},"instructions":{"type":"string"}},"required":["kind"],"additionalProperties":false}]}},"required":[],"additionalProperties":false},"umpire":{"version":1,"fields":{"action":{"isEmpty":"string"}},"rules":[]}}"#
+    let issues_empty: Vec<DefinitionIssue> = profile_issues_for(bad_empty)
+    assert issues_empty.len() == 1
+    assert issues_empty[0].code == "incompatibleIsEmpty"
+    assert issues_empty[0].path == "/umpire/fields/action"
+
+    let ok_empty: str = r#"{"$schema":"https://spec.umpire.tools/profiles/json-schema/v1/profile.schema.json","profileVersion":1,"valueSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"action":{"oneOf":[{"type":"object","properties":{"kind":{"const":"run"},"command":{"type":"string"}},"required":["kind"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"manual"},"instructions":{"type":"string"}},"required":["kind"],"additionalProperties":false}]}},"required":[],"additionalProperties":false},"umpire":{"version":1,"fields":{"action":{"isEmpty":"object"}},"rules":[]}}"#
+    let issues_ok: Vec<DefinitionIssue> = profile_issues_for(ok_empty)
+    assert issues_ok.len() == 0
 }

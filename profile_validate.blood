@@ -10,12 +10,12 @@ priv fn pv_issue(mut issues: Vec<DefinitionIssue>, code: str, path: str) {
 pub fn pv_dedupe_sort(issues: Vec<DefinitionIssue>) -> Vec<DefinitionIssue> {
     let out: Vec<DefinitionIssue> = []
     for i in 0..issues.len() {
-        let dup: bool = false
-        for j in 0..out.len() {
+        let dup: bool = for j in 0..out.len() {
             if out[j].code == issues[i].code && out[j].path == issues[i].path {
-                dup = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if !dup {
             out.push(issues[i].clone())
@@ -117,8 +117,8 @@ pub fn pv_validate_vs_meta(vs: std.json.Value) -> Vec<DefinitionIssue> {
         pv_issue(mut issues, "invalidProfile", "/valueSchema")
         return issues
     }
-    let schema: str = pv_str_field(vs.clone(), "$$schema") ?? ""
-    let ty: str = pv_str_field(vs.clone(), "type") ?? ""
+    let schema: str = pv_str_field(vs, "$$schema") ?? ""
+    let ty: str = pv_str_field(vs, "type") ?? ""
     if schema != VALUE_SCHEMA_URI {
         pv_issue(mut issues, "invalidProfile", "/valueSchema")
     }
@@ -134,11 +134,11 @@ pub fn pv_validate_value_schema(raw: std.json.Value) -> Vec<DefinitionIssue> {
         pv_issue(mut issues, "invalidProfile", "/valueSchema")
         return issues
     }
-    let defs: std.json.Value = ju_obj_get(raw.clone(), "$$defs") ?? .Null
+    let defs: std.json.Value = ju_obj_get(raw, "$$defs") ?? .Null
     let schema_issues: Vec<DefinitionIssue> = pv_validate_schema_object(
         "",
-        raw.clone(),
-        defs.clone(),
+        raw,
+        defs,
         true,
         [],
         false,
@@ -146,12 +146,12 @@ pub fn pv_validate_value_schema(raw: std.json.Value) -> Vec<DefinitionIssue> {
     for i in 0..schema_issues.len() {
         issues.push(schema_issues[i].clone())
     }
-    let name_issues: Vec<DefinitionIssue> = pv_validate_go_schema_names(raw.clone())
+    let name_issues: Vec<DefinitionIssue> = pv_validate_go_schema_names(raw)
     for i in 0..name_issues.len() {
         issues.push(name_issues[i].clone())
     }
     if defs is .Object { .. } {
-        let names: Vec<str> = ju_sorted_keys(defs.clone())
+        let names: Vec<str> = ju_sorted_keys(defs)
         let graph: Vec<(str, Vec<str>)> = []
         for i in 0..names.len() {
             let dval: std.json.Value = ju_obj_get(defs, names[i]) ?? .Null
@@ -163,10 +163,10 @@ pub fn pv_validate_value_schema(raw: std.json.Value) -> Vec<DefinitionIssue> {
         }
         let cycles: Vec<str> = []
         for i in 0..names.len() {
-            if pv_color_of(colors.clone(), names[i].clone()) == 0 {
+            if pv_color_of(colors, names[i].clone()) == 0 {
                 pv_dfs_cycles(
                     names[i].clone(),
-                    graph.clone(),
+                    graph,
                     mut colors,
                     mut cycles,
                 )
@@ -218,11 +218,11 @@ priv fn pv_dfs_cycles(
     mut colors: Vec<(str, u8)>,
     mut cycles: Vec<str>,
 ) {
-    pv_set_color(mut colors, name.clone(), 1)
-    let neighbors: Vec<str> = pv_graph_neighbors(graph.clone(), name.clone())
+    pv_set_color(mut colors, name, 1)
+    let neighbors: Vec<str> = pv_graph_neighbors(graph, name)
     for i in 0..neighbors.len() {
         let nb: str = neighbors[i].clone()
-        let c: u8 = pv_color_of(colors.clone(), nb.clone())
+        let c: u8 = pv_color_of(colors, nb)
         if c == 1 {
             if !cycles.contains(name) {
                 cycles.push(name.clone())
@@ -248,22 +248,22 @@ priv fn pv_extract_refs(raw: std.json.Value) -> Vec<str> {
     if !(raw is .Object) {
         return targets
     }
-    if ju_obj_get(raw.clone(), "$$ref") is .Some(rv) {
+    if ju_obj_get(raw, "$$ref") is .Some(rv) {
         if rv is .Str { value: rs } {
-            if ju_ref_wire(rs.clone()) is .Some(target) {
+            if ju_ref_wire(rs) is .Some(target) {
                 targets.push(target)
             }
         }
     }
-    if ju_obj_get(raw.clone(), "items") is .Some(iv) {
+    if ju_obj_get(raw, "items") is .Some(iv) {
         let sub: Vec<str> = pv_extract_refs(iv)
         for j in 0..sub.len() {
             targets.push(sub[j].clone())
         }
     }
-    if ju_obj_get(raw.clone(), "properties") is .Some(pv) {
+    if ju_obj_get(raw, "properties") is .Some(pv) {
         if pv is .Object { .. } {
-            for key in ju_obj_keys(pv.clone()) {
+            for key in ju_obj_keys(pv) {
                 let sub: Vec<str> = pv_extract_refs(ju_obj_get(pv, key) ?? .Null)
                 for j in 0..sub.len() {
                     targets.push(sub[j].clone())
@@ -318,17 +318,17 @@ priv fn pv_validate_schema_object(
     let path: str = "/valueSchema${prefix}"
     let issues: Vec<DefinitionIssue> = []
     if !(node is .Object) {
-        pv_issue(mut issues, "invalidProfile", path.clone())
+        pv_issue(mut issues, "invalidProfile", path)
         return issues
     }
-    let raw_keys: Vec<str> = ju_sorted_keys(node.clone())
+    let raw_keys: Vec<str> = ju_sorted_keys(node)
     let unsupported: bool = false
     for i in 0..raw_keys.len() {
         let key: str = raw_keys[i].clone()
         let root_only: bool = key == "$$schema" || key == "$$defs"
-        if !pv_supported_keyword(key.clone()) || (root_only && !root) {
+        if !pv_supported_keyword(key) || (root_only && !root) {
             unsupported = true
-            pv_issue(mut issues, "unsupportedKeyword", "${path}/${ju_escape_ptr(key.clone())}")
+            pv_issue(mut issues, "unsupportedKeyword", "${path}/${ju_escape_ptr(key)}")
         }
     }
     for key in ["title", "description"] {
@@ -338,12 +338,12 @@ priv fn pv_validate_schema_object(
             }
         }
     }
-    if ju_obj_has(node.clone(), "$$ref") {
-        let ref_opt: Option<str> = pv_str_field(node.clone(), "$$ref")
+    if ju_obj_has(node, "$$ref") {
+        let ref_opt: Option<str> = pv_str_field(node, "$$ref")
         let target_exists: bool = false
         if ref_opt is .Some(r) {
-            if ju_ref_wire(r.clone()) is .Some(target) {
-                if pv_defs_has(defs.clone(), target) {
+            if ju_ref_wire(r) is .Some(target) {
+                if pv_defs_has(defs, target) {
                     target_exists = true
                 }
             }
@@ -358,28 +358,28 @@ priv fn pv_validate_schema_object(
         }
         return issues
     }
-    if ju_obj_has(node.clone(), "oneOf") {
-        let oneof_raw: std.json.Value = ju_obj_get(node.clone(), "oneOf") ?? .Null
+    if ju_obj_has(node, "oneOf") {
+        let oneof_raw: std.json.Value = ju_obj_get(node, "oneOf") ?? .Null
         if root {
             pv_issue(mut issues, "unsupportedKeyword", "${path}/oneOf")
         }
         let oneof_issues: Vec<DefinitionIssue> = pv_validate_one_of(
-            prefix.clone(),
-            oneof_raw.clone(),
-            defs.clone(),
+            prefix,
+            oneof_raw,
+            defs,
             !root,
         )
         for i in 0..oneof_issues.len() {
             issues.push(oneof_issues[i].clone())
         }
         if !root {
-            let mut_extra: bool = false
-            for i in 0..raw_keys.len() {
+            let mut_extra: bool = for i in 0..raw_keys.len() {
                 let key: str = raw_keys[i].clone()
-                if key != "oneOf" && key != "title" && key != "description" && pv_supported_keyword(key.clone()) {
-                    mut_extra = true
-                    break
+                if key != "oneOf" && key != "title" && key != "description" && pv_supported_keyword(key) {
+                    break true
                 }
+            } else {
+                false
             }
             if mut_extra {
                 pv_issue(mut issues, "invalidDiscriminator", "${path}/oneOf")
@@ -388,27 +388,27 @@ priv fn pv_validate_schema_object(
         }
     }
     if allow_untyped {
-        if ju_obj_has(node.clone(), "const") {
-            let complete: bool = true
-            for i in 0..raw_keys.len() {
+        if ju_obj_has(node, "const") {
+            let complete: bool = for i in 0..raw_keys.len() {
                 let key: str = raw_keys[i].clone()
                 if key != "const" && key != "title" && key != "description" {
-                    complete = false
-                    break
+                    break false
                 }
+            } else {
+                true
             }
             if complete {
                 return issues
             }
         }
     }
-    if !ju_obj_has(node.clone(), "type") {
+    if !ju_obj_has(node, "type") {
         if !unsupported {
-            pv_issue(mut issues, "invalidProfile", path.clone())
+            pv_issue(mut issues, "invalidProfile", path)
         }
         return issues
     }
-    let type_raw: std.json.Value = ju_obj_get(node.clone(), "type") ?? .Null
+    let type_raw: std.json.Value = ju_obj_get(node, "type") ?? .Null
     let schema_type: str = ""
     if type_raw is .Str { value: t } {
         schema_type = t.clone()
@@ -428,35 +428,35 @@ priv fn pv_validate_schema_object(
         return issues
     }
     if root && schema_type != "object" {
-        pv_issue(mut issues, "invalidProfile", path.clone())
+        pv_issue(mut issues, "invalidProfile", path)
         return issues
     }
     let placement: Vec<DefinitionIssue> = pv_validate_keyword_placement(
-        path.clone(),
-        schema_type.clone(),
-        node.clone(),
+        path,
+        schema_type,
+        node,
     )
     for i in 0..placement.len() {
         issues.push(placement[i].clone())
     }
     let enum_const: Vec<DefinitionIssue> = pv_validate_enum_and_const(
-        path.clone(),
-        schema_type.clone(),
-        node.clone(),
+        path,
+        schema_type,
+        node,
     )
     for i in 0..enum_const.len() {
         issues.push(enum_const[i].clone())
     }
     if schema_type == "object" {
-        let props: std.json.Value = ju_obj_get(node.clone(), "properties") ?? .Null
-        if !ju_obj_has(node.clone(), "properties") || !(props is .Object) {
-            pv_issue(mut issues, "invalidProfile", path.clone())
+        let props: std.json.Value = ju_obj_get(node, "properties") ?? .Null
+        if !ju_obj_has(node, "properties") || !(props is .Object) {
+            pv_issue(mut issues, "invalidProfile", path)
             return issues
         }
-        if !ju_obj_has(node.clone(), "additionalProperties") {
-            pv_issue(mut issues, "invalidProfile", path.clone())
+        if !ju_obj_has(node, "additionalProperties") {
+            pv_issue(mut issues, "invalidProfile", path)
         } else {
-            let ap: std.json.Value = ju_obj_get(node.clone(), "additionalProperties") ?? .Null
+            let ap: std.json.Value = ju_obj_get(node, "additionalProperties") ?? .Null
             let ap_ok: bool = false
             let closed: bool = false
             if ap is .Bool { value: b } {
@@ -467,8 +467,8 @@ priv fn pv_validate_schema_object(
                 pv_issue(mut issues, "invalidProfile", "${path}/additionalProperties")
             }
         }
-        if ju_obj_has(node.clone(), "required") {
-            let req_opt: Option<Vec<str>> = pv_parse_string_array_opt(ju_obj_get(node.clone(), "required"))
+        if ju_obj_has(node, "required") {
+            let req_opt: Option<Vec<str>> = pv_parse_string_array_opt(ju_obj_get(node, "required"))
             if req_opt is .Some(required) {
                 let seen: Vec<str> = []
                 for i in 0..required.len() {
@@ -482,13 +482,13 @@ priv fn pv_validate_schema_object(
                 pv_issue(mut issues, "invalidProfile", "${path}/required")
             }
         }
-        let prop_names: Vec<str> = ju_sorted_keys(props.clone())
+        let prop_names: Vec<str> = ju_sorted_keys(props)
         for i in 0..prop_names.len() {
             let pname: str = prop_names[i].clone()
             let child: std.json.Value = ju_obj_get(props, pname) ?? .Null
             let child_allow: bool = untyped_names.contains(pname.clone())
             let child_issues: Vec<DefinitionIssue> = pv_validate_schema_object(
-                "${prefix}/properties/${ju_escape_ptr(pname.clone())}",
+                "${prefix}/properties/${ju_escape_ptr(pname)}",
                 child,
                 defs,
                 false,
@@ -500,8 +500,8 @@ priv fn pv_validate_schema_object(
             }
         }
         if root {
-            if ju_obj_has(node.clone(), "$$defs") {
-                let defs_val: std.json.Value = ju_obj_get(node.clone(), "$$defs") ?? .Null
+            if ju_obj_has(node, "$$defs") {
+                let defs_val: std.json.Value = ju_obj_get(node, "$$defs") ?? .Null
                 if !(defs_val is .Object) {
                     pv_issue(mut issues, "invalidProfile", "${path}/$$defs")
                 } else {
@@ -510,7 +510,7 @@ priv fn pv_validate_schema_object(
                         let dname: str = dnames[i].clone()
                         let dchild: std.json.Value = ju_obj_get(defs_val, dname) ?? .Null
                         let dissues: Vec<DefinitionIssue> = pv_validate_schema_object(
-                            "${prefix}/$$defs/${ju_escape_ptr(dname.clone())}",
+                            "${prefix}/$$defs/${ju_escape_ptr(dname)}",
                             dchild,
                             defs,
                             false,
@@ -526,10 +526,10 @@ priv fn pv_validate_schema_object(
         }
     }
     if schema_type == "array" {
-        if !ju_obj_has(node.clone(), "items") {
-            pv_issue(mut issues, "invalidProfile", path.clone())
+        if !ju_obj_has(node, "items") {
+            pv_issue(mut issues, "invalidProfile", path)
         } else {
-            let items: std.json.Value = ju_obj_get(node.clone(), "items") ?? .Null
+            let items: std.json.Value = ju_obj_get(node, "items") ?? .Null
             if !(items is .Object) {
                 pv_issue(mut issues, "invalidProfile", "${path}/items")
             } else {
@@ -574,11 +574,11 @@ priv fn pv_validate_keyword_placement(
         allowed.push("exclusiveMinimum")
         allowed.push("exclusiveMaximum")
     }
-    let keys: Vec<str> = ju_sorted_keys(node.clone())
+    let keys: Vec<str> = ju_sorted_keys(node)
     for i in 0..keys.len() {
         let key: str = keys[i].clone()
-        if pv_supported_keyword(key.clone()) && !allowed.contains(key.clone()) && key != "oneOf" {
-            pv_issue(mut issues, "invalidProfile", "${path}/${ju_escape_ptr(key.clone())}")
+        if pv_supported_keyword(key) && !allowed.contains(key.clone()) && key != "oneOf" {
+            pv_issue(mut issues, "invalidProfile", "${path}/${ju_escape_ptr(key)}")
         }
     }
     for key in ["minItems", "maxItems", "minLength", "maxLength"] {
@@ -595,7 +595,7 @@ priv fn pv_validate_keyword_placement(
     for key in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
         if ju_obj_has(node, key) {
             let val: std.json.Value = ju_obj_get(node, key) ?? .Null
-            if !ju_is_finite_number(val.clone()) || (schema_type == "integer" && !ju_is_safe_number(val)) {
+            if !ju_is_finite_number(val) || (schema_type == "integer" && !ju_is_safe_number(val)) {
                 pv_issue(mut issues, "unsafeNumber", "${path}/${key}")
             }
         }
@@ -664,8 +664,8 @@ priv fn pv_validate_enum_and_const(
     node: std.json.Value,
 ) -> Vec<DefinitionIssue> {
     let issues: Vec<DefinitionIssue> = []
-    if ju_obj_has(node.clone(), "enum") {
-        let enum_val: std.json.Value = ju_obj_get(node.clone(), "enum") ?? .Null
+    if ju_obj_has(node, "enum") {
+        let enum_val: std.json.Value = ju_obj_get(node, "enum") ?? .Null
         if !(enum_val is .List) {
             pv_issue(mut issues, "invalidProfile", "${path}/enum")
         } else if enum_val is .List { items } {
@@ -676,12 +676,12 @@ priv fn pv_validate_enum_and_const(
                 for i in 0..items.len() {
                     let value: std.json.Value = items[i].clone()
                     let (matches, unsafe) = pv_literal_matches_type(value, schema_type)
-                    let duplicate: bool = false
-                    for j in 0..seen.len() {
+                    let duplicate: bool = for j in 0..seen.len() {
                         if pv_equal_literal(value, seen[j], schema_type) {
-                            duplicate = true
-                            break
+                            break true
                         }
+                    } else {
+                        false
                     }
                     if unsafe {
                         pv_issue(mut issues, "unsafeNumber", "${path}/enum")
@@ -696,7 +696,7 @@ priv fn pv_validate_enum_and_const(
             }
         }
     }
-    if ju_obj_has(node.clone(), "const") {
+    if ju_obj_has(node, "const") {
         let cv: std.json.Value = ju_obj_get(node, "const") ?? .Null
         let (matches, unsafe) = pv_literal_matches_type(cv, schema_type)
         if unsafe {
@@ -747,8 +747,8 @@ priv fn pv_validate_one_of(
             continue
         }
         branch_objects.push(true)
-        let props: std.json.Value = ju_obj_get(br.clone(), "properties") ?? .Null
-        let req_opt: Option<Vec<str>> = pv_parse_string_array_opt(ju_obj_get(br.clone(), "required"))
+        let props: std.json.Value = ju_obj_get(br, "properties") ?? .Null
+        let req_opt: Option<Vec<str>> = pv_parse_string_array_opt(ju_obj_get(br, "required"))
         if !(props is .Object) || req_opt is .None {
             invalid_disc = true
             branch_untyped_names.push([])
@@ -758,7 +758,7 @@ priv fn pv_validate_one_of(
         let candidates: Vec<str> = []
         let candidate_values: Vec<(str, str)> = []
         let const_names: Vec<str> = []
-        let prop_names: Vec<str> = ju_sorted_keys(props.clone())
+        let prop_names: Vec<str> = ju_sorted_keys(props)
         for pi in 0..prop_names.len() {
             let pname: str = prop_names[pi].clone()
             let prop_val: std.json.Value = ju_obj_get(props, pname) ?? .Null
@@ -768,7 +768,7 @@ priv fn pv_validate_one_of(
             if !required.contains(pname.clone()) {
                 continue
             }
-            if ju_obj_has(prop_val.clone(), "const") {
+            if ju_obj_has(prop_val, "const") {
                 const_names.push(pname.clone())
                 if ju_obj_get(prop_val, "const") is .Some(cv) {
                     if cv is .Str { value: s } {
@@ -842,15 +842,15 @@ pub fn pv_tagged_union_discriminator(branches: Vec<std.json.Value>) -> Option<st
         if !(br is .Object) {
             return .None
         }
-        let props: std.json.Value = ju_obj_get(br.clone(), "properties") ?? .Null
-        let req_opt: Option<Vec<str>> = pv_parse_string_array_opt(ju_obj_get(br.clone(), "required"))
+        let props: std.json.Value = ju_obj_get(br, "properties") ?? .Null
+        let req_opt: Option<Vec<str>> = pv_parse_string_array_opt(ju_obj_get(br, "required"))
         if !(props is .Object) || req_opt is .None {
             return .None
         }
         let required: Vec<str> = req_opt ?? []
         let found_name: str = ""
         let found_value: str = ""
-        let prop_names: Vec<str> = ju_obj_keys(props.clone())
+        let prop_names: Vec<str> = ju_obj_keys(props)
         for pi in 0..prop_names.len() {
             let pname: str = prop_names[pi].clone()
             if !required.contains(pname.clone()) {
@@ -891,8 +891,8 @@ priv fn pv_validate_name_collection(obj: std.json.Value, path: str) -> Vec<Defin
     let wires: Vec<str> = ju_sorted_keys(obj)
     for i in 0..wires.len() {
         let wire: str = wires[i].clone()
-        let name: str = to_pascal(wire.clone())
-        if !pv_valid_ident(name.clone()) {
+        let name: str = to_pascal(wire)
+        if !pv_valid_ident(name) {
             pv_issue(mut issues, "invalidName", "${path}/${ju_escape_ptr(wire)}")
         }
         if seen.contains(name.clone()) {
@@ -908,7 +908,7 @@ priv fn pv_validate_name_collection(obj: std.json.Value, path: str) -> Vec<Defin
 
 priv fn pv_enum_symbol_suffix(raw: std.json.Value, idx: u64) -> str {
     if raw is .Str { value: s } {
-        return to_pascal(s.clone())
+        return to_pascal(s)
     }
     if raw is .Bool { value: b } {
         if b {
@@ -920,8 +920,8 @@ priv fn pv_enum_symbol_suffix(raw: std.json.Value, idx: u64) -> str {
 }
 
 priv fn pv_union_discriminator_wire(branch: std.json.Value) -> str {
-    let req_opt: Option<Vec<str>> = pv_parse_string_array_opt(ju_obj_get(branch.clone(), "required"))
-    let props: std.json.Value = ju_obj_get(branch.clone(), "properties") ?? .Null
+    let req_opt: Option<Vec<str>> = pv_parse_string_array_opt(ju_obj_get(branch, "required"))
+    let props: std.json.Value = ju_obj_get(branch, "properties") ?? .Null
     if req_opt is .None || !(props is .Object) {
         return ""
     }
@@ -952,14 +952,14 @@ priv fn pv_walk_symbol_properties(
     if !(props is .Object) {
         return
     }
-    let wires: Vec<str> = ju_sorted_keys(props.clone())
+    let wires: Vec<str> = ju_sorted_keys(props)
     for i in 0..wires.len() {
         let wire: str = wires[i].clone()
         let child: std.json.Value = ju_obj_get(props, wire) ?? .Null
         if child is .Object {
             pv_walk_symbols(
                 child,
-                "${owner}${to_pascal(wire.clone())}",
+                "${owner}${to_pascal(wire)}",
                 "${path}/properties/${ju_escape_ptr(wire)}",
                 false,
                 mut symbols,
@@ -975,7 +975,7 @@ priv fn pv_add_symbol(
     name: str,
     path: str,
 ) {
-    if !pv_valid_ident(name.clone()) {
+    if !pv_valid_ident(name) {
         pv_issue(mut issues, "invalidName", path)
         return
     }
@@ -999,18 +999,18 @@ priv fn pv_walk_symbols(
     mut issues: Vec<DefinitionIssue>,
 ) {
     if declared {
-        pv_add_symbol(mut symbols, mut issues, hint.clone(), path.clone())
-        pv_add_symbol(mut symbols, mut issues, "svalidate${hint}", path.clone())
+        pv_add_symbol(mut symbols, mut issues, hint, path)
+        pv_add_symbol(mut symbols, mut issues, "svalidate${hint}", path)
     }
-    let schema_type: str = pv_str_field(node.clone(), "type") ?? ""
-    if ju_obj_has(node.clone(), "oneOf") {
+    let schema_type: str = pv_str_field(node, "type") ?? ""
+    if ju_obj_has(node, "oneOf") {
         if !declared {
-            pv_add_symbol(mut symbols, mut issues, hint.clone(), path.clone())
-            pv_add_symbol(mut symbols, mut issues, "svalidate${hint}", path.clone())
+            pv_add_symbol(mut symbols, mut issues, hint, path)
+            pv_add_symbol(mut symbols, mut issues, "svalidate${hint}", path)
         }
-        pv_add_symbol(mut symbols, mut issues, "${hint}Value", path.clone())
-        pv_add_symbol(mut symbols, mut issues, "${hint}Kind", path.clone())
-        pv_add_symbol(mut symbols, mut issues, "svalidate${hint}Kind", path.clone())
+        pv_add_symbol(mut symbols, mut issues, "${hint}Value", path)
+        pv_add_symbol(mut symbols, mut issues, "${hint}Kind", path)
+        pv_add_symbol(mut symbols, mut issues, "svalidate${hint}Kind", path)
         let branches: Vec<std.json.Value> = []
         if ju_obj_get(node, "oneOf") is .Some(ov) {
             if ov is .List { items } {
@@ -1019,7 +1019,7 @@ priv fn pv_walk_symbols(
                 }
             }
         }
-        if pv_tagged_union_discriminator(branches.clone()) is .None {
+        if pv_tagged_union_discriminator(branches) is .None {
             return
         }
         for bi in 0..branches.len() {
@@ -1027,12 +1027,12 @@ priv fn pv_walk_symbols(
             if !(br is .Object) {
                 continue
             }
-            let wire: str = pv_union_discriminator_wire(br.clone())
-            let suffix: str = to_pascal(wire.clone())
+            let wire: str = pv_union_discriminator_wire(br)
+            let suffix: str = to_pascal(wire)
             let branch_name: str = union_branch_type_name(hint, wire)
             let branch_path: str = "${path}/oneOf/$bi"
-            pv_add_symbol(mut symbols, mut issues, branch_name.clone(), branch_path.clone())
-            pv_add_symbol(mut symbols, mut issues, "${hint}Kind${suffix}", branch_path.clone())
+            pv_add_symbol(mut symbols, mut issues, branch_name, branch_path)
+            pv_add_symbol(mut symbols, mut issues, "${hint}Kind${suffix}", branch_path)
             pv_walk_symbol_properties(
                 br,
                 branch_name,
@@ -1043,12 +1043,12 @@ priv fn pv_walk_symbols(
         }
         return
     }
-    if ju_obj_has(node.clone(), "enum") {
+    if ju_obj_has(node, "enum") {
         let name: str = hint.clone()
         if !declared {
             name = "${hint}Value"
-            pv_add_symbol(mut symbols, mut issues, name.clone(), path.clone())
-            pv_add_symbol(mut symbols, mut issues, "svalidate${name}", path.clone())
+            pv_add_symbol(mut symbols, mut issues, name, path)
+            pv_add_symbol(mut symbols, mut issues, "svalidate${name}", path)
         }
         if ju_obj_get(node, "enum") is .Some(ev) {
             if ev is .List { items } {
@@ -1067,8 +1067,8 @@ priv fn pv_walk_symbols(
     }
     if schema_type == "object" {
         if !declared {
-            pv_add_symbol(mut symbols, mut issues, hint.clone(), path.clone())
-            pv_add_symbol(mut symbols, mut issues, "svalidate${hint}", path.clone())
+            pv_add_symbol(mut symbols, mut issues, hint, path)
+            pv_add_symbol(mut symbols, mut issues, "svalidate${hint}", path)
         }
         pv_walk_symbol_properties(node, hint, path, mut symbols, mut issues)
         return
@@ -1095,14 +1095,14 @@ pub fn pv_validate_go_schema_names(root: std.json.Value) -> Vec<DefinitionIssue>
         return issues
     }
     // Property-local naming checks (invalid identifiers and conversions).
-    pv_validate_names_recursive(root.clone(), "/valueSchema", mut issues)
-    if ju_obj_get(root.clone(), "$$defs") is .Some(defs_val) {
+    pv_validate_names_recursive(root, "/valueSchema", mut issues)
+    if ju_obj_get(root, "$$defs") is .Some(defs_val) {
         if defs_val is .Object {
-            let col: Vec<DefinitionIssue> = pv_validate_name_collection(defs_val.clone(), "/valueSchema/$$defs")
+            let col: Vec<DefinitionIssue> = pv_validate_name_collection(defs_val, "/valueSchema/$$defs")
             for i in 0..col.len() {
                 issues.push(col[i].clone())
             }
-            let wires: Vec<str> = ju_sorted_keys(defs_val.clone())
+            let wires: Vec<str> = ju_sorted_keys(defs_val)
             for i in 0..wires.len() {
                 let child: std.json.Value = ju_obj_get(defs_val, wires[i]) ?? .Null
                 if child is .Object {
@@ -1123,15 +1123,15 @@ priv fn pv_validate_names_recursive(
     path: str,
     mut issues: Vec<DefinitionIssue>,
 ) {
-    if ju_obj_has(node.clone(), "enum") {
-        if ju_obj_get(node.clone(), "enum") is .Some(ev) {
+    if ju_obj_has(node, "enum") {
+        if ju_obj_get(node, "enum") is .Some(ev) {
             if ev is .List { items } {
                 let seen: Vec<str> = []
                 let collision: bool = false
                 for i in 0..items.len() {
                     if items[i] is .Str { value: wire } {
-                        let name: str = to_pascal(wire.clone())
-                        if !pv_valid_ident(name.clone()) {
+                        let name: str = to_pascal(wire)
+                        if !pv_valid_ident(name) {
                             pv_issue(mut issues, "invalidName", "${path}/enum/$i")
                         }
                         if seen.contains(name.clone()) {
@@ -1146,13 +1146,13 @@ priv fn pv_validate_names_recursive(
             }
         }
     }
-    if ju_obj_get(node.clone(), "properties") is .Some(props) {
+    if ju_obj_get(node, "properties") is .Some(props) {
         if props is .Object {
-            let col: Vec<DefinitionIssue> = pv_validate_name_collection(props.clone(), "${path}/properties")
+            let col: Vec<DefinitionIssue> = pv_validate_name_collection(props, "${path}/properties")
             for i in 0..col.len() {
                 issues.push(col[i].clone())
             }
-            let wires: Vec<str> = ju_sorted_keys(props.clone())
+            let wires: Vec<str> = ju_sorted_keys(props)
             for i in 0..wires.len() {
                 let child: std.json.Value = ju_obj_get(props, wires[i]) ?? .Null
                 if child is .Object {
@@ -1165,18 +1165,18 @@ priv fn pv_validate_names_recursive(
             }
         }
     }
-    if ju_obj_get(node.clone(), "items") is .Some(items) {
+    if ju_obj_get(node, "items") is .Some(items) {
         if items is .Object {
             pv_validate_names_recursive(items, "${path}/items", mut issues)
         }
     }
-    if ju_obj_get(node.clone(), "oneOf") is .Some(ov) {
+    if ju_obj_get(node, "oneOf") is .Some(ov) {
         if ov is .List { items: branch_items } {
             let branches: Vec<std.json.Value> = []
             for u_bi in branch_items.view_of() {
                 branches.push(u_bi.clone())
             }
-            if pv_tagged_union_discriminator(branches.clone()) is .Some(disc) {
+            if pv_tagged_union_discriminator(branches) is .Some(disc) {
                 let seen_variants: Vec<str> = []
                 let variant_collision: bool = false
                 for bi in 0..branches.len() {
@@ -1184,8 +1184,8 @@ priv fn pv_validate_names_recursive(
                     if !(br is .Object) {
                         continue
                     }
-                    pv_validate_names_recursive(br.clone(), "${path}/oneOf/$bi", mut issues)
-                    let props: std.json.Value = ju_obj_get(br.clone(), "properties") ?? .Null
+                    pv_validate_names_recursive(br, "${path}/oneOf/$bi", mut issues)
+                    let props: std.json.Value = ju_obj_get(br, "properties") ?? .Null
                     if !(props is .Object) {
                         continue
                     }
@@ -1195,8 +1195,8 @@ priv fn pv_validate_names_recursive(
                     }
                     if ju_obj_get(prop_val, "const") is .Some(cv) {
                         if cv is .Str { value: wire } {
-                            let name: str = to_pascal(wire.clone())
-                            if !pv_valid_ident(name.clone()) {
+                            let name: str = to_pascal(wire)
+                            if !pv_valid_ident(name) {
                                 pv_issue(
                                     mut issues,
                                     "invalidName",
@@ -1225,15 +1225,15 @@ priv fn pv_resolve_local_schema_type(prop: std.json.Value, defs: std.json.Value)
         if !(cur is .Object) {
             return ""
         }
-        if ju_obj_has(cur.clone(), "type") {
-            let tv: std.json.Value = ju_obj_get(cur.clone(), "type") ?? .Null
+        if ju_obj_has(cur, "type") {
+            let tv: std.json.Value = ju_obj_get(cur, "type") ?? .Null
             if tv is .Str { value: s } {
                 return s.clone()
             }
             return ""
         }
-        if ju_obj_has(cur.clone(), "oneOf") {
-            if ju_obj_get(cur.clone(), "oneOf") is .Some(ov) {
+        if ju_obj_has(cur, "oneOf") {
+            if ju_obj_get(cur, "oneOf") is .Some(ov) {
                 if ov is .List { items } {
                     let branches: Vec<std.json.Value> = []
                     for i in 0..items.len() {
@@ -1246,7 +1246,7 @@ priv fn pv_resolve_local_schema_type(prop: std.json.Value, defs: std.json.Value)
             }
         }
         let ref_str: str = ""
-        if ju_obj_get(cur.clone(), "$$ref") is .Some(rv) {
+        if ju_obj_get(cur, "$$ref") is .Some(rv) {
             if rv is .Str { value: r } {
                 ref_str = r.clone()
             }
@@ -1298,11 +1298,11 @@ priv fn pv_resolve_local_schema_chain(
             return .None
         }
         schemas.push(cur.clone())
-        if !ju_obj_has(cur.clone(), "$$ref") {
+        if !ju_obj_has(cur, "$$ref") {
             return .Some(schemas)
         }
         let ref_str: str = ""
-        if ju_obj_get(cur.clone(), "$$ref") is .Some(rv) {
+        if ju_obj_get(cur, "$$ref") is .Some(rv) {
             if rv is .Str { value: r } {
                 ref_str = r.clone()
             } else {
@@ -1336,7 +1336,7 @@ priv fn pv_value_as_string(v: std.json.Value) -> Option<str> {
 }
 
 priv fn pv_meets_lower(value: f64, schema: std.json.Value, key: str, inclusive: bool) -> bool {
-    if !ju_obj_has(schema.clone(), key.clone()) {
+    if !ju_obj_has(schema, key) {
         return true
     }
     let bv: std.json.Value = ju_obj_get(schema, key) ?? .Null
@@ -1353,7 +1353,7 @@ priv fn pv_meets_lower(value: f64, schema: std.json.Value, key: str, inclusive: 
 }
 
 priv fn pv_meets_upper(value: f64, schema: std.json.Value, key: str, inclusive: bool) -> bool {
-    if !ju_obj_has(schema.clone(), key.clone()) {
+    if !ju_obj_has(schema, key) {
         return true
     }
     let bv: std.json.Value = ju_obj_get(schema, key) ?? .Null
@@ -1370,8 +1370,8 @@ priv fn pv_meets_upper(value: f64, schema: std.json.Value, key: str, inclusive: 
 }
 
 priv fn pv_is_primitive_default_schema(schema: std.json.Value) -> bool {
-    if ju_obj_has(schema.clone(), "type") {
-        if pv_str_field(schema.clone(), "type") is .Some(t) {
+    if ju_obj_has(schema, "type") {
+        if pv_str_field(schema, "type") is .Some(t) {
             if t == "object" || t == "array" {
                 return false
             }
@@ -1407,27 +1407,27 @@ priv fn pv_default_matches_type(value: std.json.Value, schema_type: str) -> bool
 }
 
 priv fn pv_default_matches_schema(value: std.json.Value, schema: std.json.Value) -> bool {
-    if !pv_is_primitive_default_schema(schema.clone()) {
+    if !pv_is_primitive_default_schema(schema) {
         return false
     }
-    if ju_obj_has(schema.clone(), "type") {
-        if pv_str_field(schema.clone(), "type") is .Some(t) {
-            if !pv_default_matches_type(value.clone(), t) {
+    if ju_obj_has(schema, "type") {
+        if pv_str_field(schema, "type") is .Some(t) {
+            if !pv_default_matches_type(value, t) {
                 return false
             }
         } else {
             return false
         }
     }
-    if ju_obj_has(schema.clone(), "enum") {
-        if ju_obj_get(schema.clone(), "enum") is .Some(ev) {
+    if ju_obj_has(schema, "enum") {
+        if ju_obj_get(schema, "enum") is .Some(ev) {
             if ev is .List { items } {
-                let matched: bool = false
-                for i in 0..items.len() {
+                let matched: bool = for i in 0..items.len() {
                     if ju_equal_primitive(value, items[i]) {
-                        matched = true
-                        break
+                        break true
                     }
+                } else {
+                    false
                 }
                 if !matched {
                     return false
@@ -1437,9 +1437,9 @@ priv fn pv_default_matches_schema(value: std.json.Value, schema: std.json.Value)
             }
         }
     }
-    if ju_obj_has(schema.clone(), "const") {
-        if ju_obj_get(schema.clone(), "const") is .Some(cv) {
-            if !ju_equal_primitive(value.clone(), cv) {
+    if ju_obj_has(schema, "const") {
+        if ju_obj_get(schema, "const") is .Some(cv) {
+            if !ju_equal_primitive(value, cv) {
                 return false
             } else {
                 // matched
@@ -1447,29 +1447,29 @@ priv fn pv_default_matches_schema(value: std.json.Value, schema: std.json.Value)
         }
     }
     if value is .Str { value: s } {
-        let length: f64 = ju_cp_len(s.clone()).to_f64()
-        if !pv_meets_lower(length, schema.clone(), "minLength", true) {
+        let length: f64 = ju_cp_len(s).to_f64()
+        if !pv_meets_lower(length, schema, "minLength", true) {
             return false
         }
-        if !pv_meets_upper(length, schema.clone(), "maxLength", true) {
+        if !pv_meets_upper(length, schema, "maxLength", true) {
             return false
         }
     }
     if value is .Number { .. } {
-        if ju_number_f64(value.clone()) is .Some(v) {
+        if ju_number_f64(value) is .Some(v) {
             if !std.f64.is_finite(v) {
                 return false
             }
-            if !pv_meets_lower(v, schema.clone(), "minimum", true) {
+            if !pv_meets_lower(v, schema, "minimum", true) {
                 return false
             }
-            if !pv_meets_upper(v, schema.clone(), "maximum", true) {
+            if !pv_meets_upper(v, schema, "maximum", true) {
                 return false
             }
-            if !pv_meets_lower(v, schema.clone(), "exclusiveMinimum", false) {
+            if !pv_meets_lower(v, schema, "exclusiveMinimum", false) {
                 return false
             }
-            if !pv_meets_upper(v, schema.clone(), "exclusiveMaximum", false) {
+            if !pv_meets_upper(v, schema, "exclusiveMaximum", false) {
                 return false
             }
         }
@@ -1482,7 +1482,7 @@ priv fn pv_check_default_compatible(
     default_val: std.json.Value,
     defs: std.json.Value,
 ) -> bool {
-    if default_val is .Null || !ju_is_primitive(default_val.clone()) {
+    if default_val is .Null || !ju_is_primitive(default_val) {
         return false
     }
     let chain_opt: Option<Vec<std.json.Value>> = pv_resolve_local_schema_chain(prop, defs)
@@ -1503,13 +1503,13 @@ pub fn pv_validate_cross_fields(valueSchema: std.json.Value, umpire: std.json.Va
     if !(valueSchema is .Object) || !(umpire is .Object) {
         return issues
     }
-    let vs_props: std.json.Value = ju_obj_get(valueSchema.clone(), "properties") ?? .Null
-    let vs_defs: std.json.Value = ju_obj_get(valueSchema.clone(), "$$defs") ?? .Null
-    let ump_fields: std.json.Value = ju_obj_get(umpire.clone(), "fields") ?? .Null
+    let vs_props: std.json.Value = ju_obj_get(valueSchema, "properties") ?? .Null
+    let vs_defs: std.json.Value = ju_obj_get(valueSchema, "$$defs") ?? .Null
+    let ump_fields: std.json.Value = ju_obj_get(umpire, "fields") ?? .Null
     if !(ump_fields is .Object) && !(ump_fields is .Null) {
         return issues
     }
-    let field_names: Vec<str> = if ump_fields is .Object { ju_obj_keys(ump_fields.clone()) } else { [] }
+    let field_names: Vec<str> = if ump_fields is .Object { ju_obj_keys(ump_fields) } else { [] }
     for fi in 0..field_names.len() {
         let field_name: str = field_names[fi].clone()
         let field_def: std.json.Value = ju_obj_get(ump_fields, field_name) ?? .Null
@@ -1527,8 +1527,8 @@ pub fn pv_validate_cross_fields(valueSchema: std.json.Value, umpire: std.json.Va
         }
         let prop_val: std.json.Value = prop_opt ?? .Null
         let is_empty: str = ""
-        if ju_obj_has(field_def.clone(), "isEmpty") {
-            if ju_obj_get(field_def.clone(), "isEmpty") is .Some(iv) {
+        if ju_obj_has(field_def, "isEmpty") {
+            if ju_obj_get(field_def, "isEmpty") is .Some(iv) {
                 if iv is .Str { value: s } {
                     is_empty = s.clone()
                 }
@@ -1537,28 +1537,28 @@ pub fn pv_validate_cross_fields(valueSchema: std.json.Value, umpire: std.json.Va
         if is_empty.len() > 0 {
             let st: str = pv_resolve_local_schema_type(prop_val, vs_defs)
             if st.len() > 0 {
-                if !pv_isempty_compatible(is_empty.clone(), st.clone()) {
+                if !pv_isempty_compatible(is_empty, st) {
                     pv_issue(
                         mut issues,
                         "incompatibleIsEmpty",
-                        "/umpire/fields/${ju_escape_ptr(field_name.clone())}",
+                        "/umpire/fields/${ju_escape_ptr(field_name)}",
                     )
                 }
             }
         }
-        if ju_obj_has(field_def.clone(), "default") {
+        if ju_obj_has(field_def, "default") {
             let dv: std.json.Value = ju_obj_get(field_def, "default") ?? .Null
             if !pv_check_default_compatible(prop_val, dv, vs_defs) {
                 pv_issue(
                     mut issues,
                     "invalidDefault",
-                    "/umpire/fields/${ju_escape_ptr(field_name.clone())}/default",
+                    "/umpire/fields/${ju_escape_ptr(field_name)}/default",
                 )
             }
         }
     }
     if vs_props is .Object {
-        let prop_names: Vec<str> = ju_obj_keys(vs_props.clone())
+        let prop_names: Vec<str> = ju_obj_keys(vs_props)
         let ump_empty: bool = !(ump_fields is .Object)
         for pi in 0..prop_names.len() {
             let pname: str = prop_names[pi].clone()
@@ -1577,29 +1577,29 @@ pub fn pv_validate_cross_fields(valueSchema: std.json.Value, umpire: std.json.Va
 
 /// generation_config_issues validates configured names and every generated
 /// package symbol against the profile's generated type/constant names.
-pub fn generation_config_issues(profile: Profile, cfg: Config) -> Vec<DefinitionIssue> {
+pub fn generation_config_issues(profile: Profile, config: Config) -> Vec<DefinitionIssue> {
     let issues: Vec<DefinitionIssue> = []
-    let schema_name: str = if cfg.schema_name.len() > 0 {
-        cfg.schema_name.clone()
+    let schema_name: str = if config.schema_name.len() > 0 {
+        config.schema_name.clone()
     } else {
         "Schema"
     }
-    let fields_name: str = cfg.fields_name ?? "${schema_name}Fields"
-    let conditions_name: str = cfg.conditions_name ?? "${schema_name}Conditions"
+    let fields_name: str = config.fields_name ?? "${schema_name}Fields"
+    let conditions_name: str = config.conditions_name ?? "${schema_name}Conditions"
     let mut_bad: bool = false
-    if !valid_namespace(cfg.namespace_name.clone()) {
+    if !valid_namespace(config.namespace_name) {
         pv_issue(mut issues, "invalidName", "/generation/namespaceName")
         mut_bad = true
     }
-    if !valid_type_identifier(schema_name.clone()) {
+    if !valid_type_identifier(schema_name) {
         pv_issue(mut issues, "invalidName", "/generation/schemaName")
         mut_bad = true
     }
-    if !valid_type_identifier(fields_name.clone()) {
+    if !valid_type_identifier(fields_name) {
         pv_issue(mut issues, "invalidName", "/generation/fieldsName")
         mut_bad = true
     }
-    if !valid_type_identifier(conditions_name.clone()) {
+    if !valid_type_identifier(conditions_name) {
         pv_issue(mut issues, "invalidName", "/generation/conditionsName")
         mut_bad = true
     }
@@ -1607,9 +1607,9 @@ pub fn generation_config_issues(profile: Profile, cfg: Config) -> Vec<Definition
         return pv_dedupe_sort(issues)
     }
     let symbols: Vec<(str, str)> = []
-    pv_add_symbol(mut symbols, mut issues, schema_name.clone(), "/generation/schemaName")
-    pv_add_symbol(mut symbols, mut issues, fields_name.clone(), "/generation/fieldsName")
-    pv_add_symbol(mut symbols, mut issues, conditions_name.clone(), "/generation/conditionsName")
+    pv_add_symbol(mut symbols, mut issues, schema_name, "/generation/schemaName")
+    pv_add_symbol(mut symbols, mut issues, fields_name, "/generation/fieldsName")
+    pv_add_symbol(mut symbols, mut issues, conditions_name, "/generation/conditionsName")
     pv_add_symbol(mut symbols, mut issues, "${schema_name}Availability", "/generation/schemaName")
     pv_add_symbol(mut symbols, mut issues, "${schema_name}StructuralIssue", "/generation/schemaName")
     pv_add_symbol(mut symbols, mut issues, "${schema_name}StructuralError", "/generation/schemaName")
@@ -1646,25 +1646,25 @@ pub fn generation_config_issues(profile: Profile, cfg: Config) -> Vec<Definition
         "StructuralIssue",
         "Error",
     ] {
-        pv_add_symbol(mut symbols, mut issues, helper.clone(), "/generation/helpers")
+        pv_add_symbol(mut symbols, mut issues, helper, "/generation/helpers")
     }
     // Value schema derived symbols.
-    if ju_parse_value(profile.value_schema_json.clone()) is .Some(vs) {
+    if ju_parse_value(profile.value_schema_json) is .Some(vs) {
         pv_walk_symbol_properties(
-            vs.clone(),
-            schema_name.clone(),
+            vs,
+            schema_name,
             "/valueSchema",
             mut symbols,
             mut issues,
         )
-        if ju_obj_get(vs.clone(), "$$defs") is .Some(defs_val) {
+        if ju_obj_get(vs, "$$defs") is .Some(defs_val) {
             if defs_val is .Object {
-                let wires: Vec<str> = ju_sorted_keys(defs_val.clone())
+                let wires: Vec<str> = ju_sorted_keys(defs_val)
                 for i in 0..wires.len() {
                     let wire: str = wires[i].clone()
-                    let path: str = "/valueSchema/$$defs/${ju_escape_ptr(wire.clone())}"
-                    let name: str = "${schema_name}${to_pascal(wire.clone())}"
-                    pv_add_symbol(mut symbols, mut issues, name.clone(), path.clone())
+                    let path: str = "/valueSchema/$$defs/${ju_escape_ptr(wire)}"
+                    let name: str = "${schema_name}${to_pascal(wire)}"
+                    pv_add_symbol(mut symbols, mut issues, name, path)
                     let def: std.json.Value = ju_obj_get(defs_val, wire) ?? .Null
                     if def is .Object {
                         pv_walk_symbols(def, name, path, true, mut symbols, mut issues)
@@ -1674,14 +1674,14 @@ pub fn generation_config_issues(profile: Profile, cfg: Config) -> Vec<Definition
         }
     }
     // Condition names derived from the umpire document.
-    let schema_res: Result<Schema, Error> = try parse_schema(profile.umpire_json.clone())
+    let schema_res: Result<Schema, Error> = try parse_schema(profile.umpire_json)
     if schema_res is .Ok(schema) {
         for i in 0..schema.conditions.len() {
             let cname: str = schema.conditions[i].name.clone()
             pv_add_symbol(
                 mut symbols,
                 mut issues,
-                to_pascal(cname.clone()),
+                to_pascal(cname),
                 "/umpire/conditions/${ju_escape_ptr(cname)}",
             )
         }

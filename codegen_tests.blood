@@ -16,7 +16,7 @@ priv fn test_ctype(conds: Vec<ConditionInfo>, name: str) -> FieldType {
 
 
 priv fn schema_error_message(json: str) -> str {
-    let res: Result<Schema, Error> = try parse_schema(json.clone())
+    let res: Result<Schema, Error> = try parse_schema(json)
     match res {
         .Ok(_) => "",
         .Err(err) => err.message.clone(),
@@ -65,14 +65,14 @@ priv fn run_generated_program(
     cfg: Config,
     main_src: str,
 ) -> std.sys.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError, std.Malformed } {
-    let source: str = generate(schema_json.clone(), cfg.clone())?
+    let source: str = generate(schema_json, cfg)?
     let schema: Schema = parse_schema(schema_json)?
     let use_regex: bool = schema_uses_regex(schema)
     let repo_root: str = find_repo_root_for_test()?
     let td = std.r#test.TempDir.with_prefix("umpire-test")?
     defer std.r#test.TempDir.close_quiet(move td)
     let pkg_dir: str = td.join("pkg")?
-    std.sys.Fs.make_dir_all(pkg_dir.clone())?
+    std.sys.Fs.make_dir_all(pkg_dir)?
     let pkg_name: str = cfg.namespace_name.clone()
     let manifest: str = if use_regex {
         "Package {\n    name: \"$pkg_name\"\n    entry: \"${pkg_name}.main\"\n    deps: [Dep { name: \"regex\", source: .Blood }]\n}\n"
@@ -169,29 +169,29 @@ test "string and number literals escape generator syntax" {
 
 test "type inference mirrors schema usage" {
     let schema: Schema = parse_schema(r#"{"version":1,"conditions":{"flag":{"type":"boolean"},"name":{"type":"string"},"count":{"type":"number"},"names":{"type":"string[]"},"counts":{"type":"number[]"}},"fields":{"s":{"isEmpty":"string"},"n":{"isEmpty":"number"},"b":{"isEmpty":"boolean"},"obj":{"isEmpty":"object"},"arr":{"isEmpty":"array"},"arrEmpty":{"isEmpty":"array"},"arrN":{"isEmpty":"array"},"arrMix":{"isEmpty":"array"},"untyped":{},"eqStr":{},"eqNum":{},"containsAny":{},"presentField":{"isEmpty":"present"},"emailField":{},"minField":{},"minLenField":{},"intField":{}},"rules":[{"type":"enabledWhen","field":"eqStr","when":{"op":"eq","field":"eqStr","value":"x"}},{"type":"enabledWhen","field":"eqNum","when":{"op":"gt","field":"eqNum","value":1}},{"type":"enabledWhen","field":"containsAny","when":{"op":"contains","field":"containsAny","value":"x"}},{"type":"enabledWhen","field":"arr","when":{"op":"contains","field":"arr","value":"x"}},{"type":"enabledWhen","field":"arrN","when":{"op":"contains","field":"arrN","value":2}},{"type":"enabledWhen","field":"arrMix","when":{"op":"contains","field":"arrMix","value":"x"}},{"type":"enabledWhen","field":"arrMix","when":{"op":"contains","field":"arrMix","value":3}},{"type":"check","field":"minLenField","op":"minLength","value":1},{"type":"check","field":"intField","op":"integer"}],"validators":{"emailField":{"op":"email"},"minField":{"op":"min","value":1}}}"#)?
-    let infos: Vec<FieldInfo> = infer_fields(schema.clone())
-    assert test_ftype(infos.clone(), "s").storage is .Str
-    assert test_ftype(infos.clone(), "n").storage is .F64
-    assert test_ftype(infos.clone(), "b").storage is .Bool
-    assert test_ftype(infos.clone(), "obj").storage is .Value
-    assert test_ftype(infos.clone(), "arr").storage is .VecStr
-    assert test_ftype(infos.clone(), "arrEmpty").storage is .VecValue
-    assert test_ftype(infos.clone(), "arrN").storage is .VecF64
-    assert test_ftype(infos.clone(), "arrMix").storage is .VecValue
-    assert test_ftype(infos.clone(), "untyped").storage is .Value
-    assert test_ftype(infos.clone(), "eqStr").storage is .Str
-    assert test_ftype(infos.clone(), "eqNum").storage is .F64
-    assert test_ftype(infos.clone(), "containsAny").storage is .Value
-    assert test_ftype(infos.clone(), "presentField").storage is .Value
-    assert test_ftype(infos.clone(), "emailField").storage is .Str
-    assert test_ftype(infos.clone(), "minField").storage is .F64
-    assert test_ftype(infos.clone(), "minLenField").storage is .Value
-    assert test_ftype(infos.clone(), "intField").storage is .F64
+    let infos: Vec<FieldInfo> = infer_fields(schema)
+    assert test_ftype(infos, "s").storage is .Str
+    assert test_ftype(infos, "n").storage is .F64
+    assert test_ftype(infos, "b").storage is .Bool
+    assert test_ftype(infos, "obj").storage is .Value
+    assert test_ftype(infos, "arr").storage is .VecStr
+    assert test_ftype(infos, "arrEmpty").storage is .VecValue
+    assert test_ftype(infos, "arrN").storage is .VecF64
+    assert test_ftype(infos, "arrMix").storage is .VecValue
+    assert test_ftype(infos, "untyped").storage is .Value
+    assert test_ftype(infos, "eqStr").storage is .Str
+    assert test_ftype(infos, "eqNum").storage is .F64
+    assert test_ftype(infos, "containsAny").storage is .Value
+    assert test_ftype(infos, "presentField").storage is .Value
+    assert test_ftype(infos, "emailField").storage is .Str
+    assert test_ftype(infos, "minField").storage is .F64
+    assert test_ftype(infos, "minLenField").storage is .Value
+    assert test_ftype(infos, "intField").storage is .F64
     let conds: Vec<ConditionInfo> = infer_conditions(schema)
-    assert test_ctype(conds.clone(), "flag").storage is .Bool
-    assert test_ctype(conds.clone(), "name").storage is .Str
-    assert test_ctype(conds.clone(), "count").storage is .F64
-    assert test_ctype(conds.clone(), "names").storage is .VecStr
+    assert test_ctype(conds, "flag").storage is .Bool
+    assert test_ctype(conds, "name").storage is .Str
+    assert test_ctype(conds, "count").storage is .F64
+    assert test_ctype(conds, "names").storage is .VecStr
     assert test_ctype(conds, "counts").storage is .VecF64
 }
 
@@ -216,8 +216,8 @@ test "CLI parses flags, aliases, defaults, and errors" {
     assert opts.snake_stem == "my_schema"
     assert opts.fields_name == "MySchemaFields"
     assert opts.conditions_name == "MySchemaConditions"
-    assert default_output_name(opts.clone()) == "my_schema_gen.blood"
-    assert output_file_path(opts.clone()).ends_with("my_schema_gen.blood")
+    assert default_output_name(opts) == "my_schema_gen.blood"
+    assert output_file_path(opts).ends_with("my_schema_gen.blood")
     assert !writes_stdout(opts)
 
     let pkg_opts: CliOptions = match parse_args(["-i", "checkout.umpire.json", "-pkg", "p", "--fields", "F", "--conditions", "C", "-o", "/tmp/out"]) {
@@ -229,21 +229,21 @@ test "CLI parses flags, aliases, defaults, and errors" {
     assert pkg_opts.conditions_name == "C"
     assert pkg_opts.output_dir == "/tmp/out"
     assert pkg_opts.output_dir_set
-    assert output_file_path(pkg_opts.clone()) == "/tmp/out/checkout_gen.blood"
+    assert output_file_path(pkg_opts) == "/tmp/out/checkout_gen.blood"
 
     let exact_opts: CliOptions = match parse_args(["-i=checkout.umpire.json", "--namespace=ns", "-output-file=/tmp/x.blood"]) {
         .Ok(o) => o,
         .Err(_e) => CliOptions {},
     }
     assert exact_opts.namespace_name == "ns"
-    assert output_file_path(exact_opts.clone()) == "/tmp/x.blood"
+    assert output_file_path(exact_opts) == "/tmp/x.blood"
     assert !writes_stdout(exact_opts)
 
     let stdin_opts: CliOptions = match parse_args(["-i", "-", "-ns", "ns"]) {
         .Ok(o) => o,
         .Err(_e) => CliOptions {},
     }
-    assert writes_stdout(stdin_opts.clone())
+    assert writes_stdout(stdin_opts)
     assert stdin_opts.schema_name == "Schema"
     assert default_output_name(stdin_opts) == "schema_gen.blood"
 
@@ -308,7 +308,7 @@ test "keyword names compile and challenge explains rules at runtime" {
         let td = std.r#test.TempDir.with_prefix("umpire-kw")?
         defer std.r#test.TempDir.close_quiet(move td)
         let pkg_dir: str = td.join("pkg")?
-        std.sys.Fs.make_dir_all(pkg_dir.clone())?
+        std.sys.Fs.make_dir_all(pkg_dir)?
         std.sys.write_text("$pkg_dir/package.blood", "Package {\n    name: \"kwpkg\"\n    entry: \"kwpkg.main\"\n}\n")?
         std.sys.write_text("$pkg_dir/generated.blood", src)?
         std.sys.write_text("$pkg_dir/main.blood", keyword_main_source())?
@@ -390,30 +390,30 @@ test "pipe field names do not collide in dependency dedup" {
 
 test "invalid namespaces and structure names are rejected" {
     let base: str = r#"{"version":1,"fields":{"email":{}},"rules":[]}"#
-    assert generate_error_message(base.clone(), "", "Small", .None, .None).contains("namespace")
-    assert generate_error_message(base.clone(), "bad-ns", "Small", .None, .None).contains("namespace")
-    assert generate_error_message(base.clone(), "a..b", "Small", .None, .None).contains("namespace")
-    assert generate_error_message(base.clone(), "type", "Small", .None, .None).contains("namespace")
-    assert generate_error_message(base.clone(), "1abc", "Small", .None, .None).contains("namespace")
-    assert generate_error_message(base.clone(), "a.b_c", "Small", .None, .None) == ""
+    assert generate_error_message(base, "", "Small", .None, .None).contains("namespace")
+    assert generate_error_message(base, "bad-ns", "Small", .None, .None).contains("namespace")
+    assert generate_error_message(base, "a..b", "Small", .None, .None).contains("namespace")
+    assert generate_error_message(base, "type", "Small", .None, .None).contains("namespace")
+    assert generate_error_message(base, "1abc", "Small", .None, .None).contains("namespace")
+    assert generate_error_message(base, "a.b_c", "Small", .None, .None) == ""
 
-    assert generate_error_message(base.clone(), "ns", "Small", .Some("Bad-Name"), .None).contains("fields name")
-    assert generate_error_message(base.clone(), "ns", "Small", .Some("type"), .None).contains("fields name")
-    assert generate_error_message(base.clone(), "ns", "Small", .Some("lowercase"), .None).contains("fields name")
-    assert generate_error_message(base.clone(), "ns", "Small", .Some("123"), .None).contains("fields name")
-    assert generate_error_message(base.clone(), "ns", "Small", .Some(""), .None).contains("fields name")
-    assert generate_error_message(base.clone(), "ns", "Small", .Some("Error"), .None).contains("collides")
-    assert generate_error_message(base.clone(), "ns", "Small", .Some("FieldStatus"), .None).contains("collides")
-    assert generate_error_message(base.clone(), "ns", "Small", .None, .Some("Bad-Conds")).contains("conditions name")
-    assert generate_error_message(base.clone(), "ns", "Small", .None, .Some("Error")).contains("collides")
-    assert generate_error_message(base.clone(), "ns", "Small", .None, .Some("FieldStatus")).contains("collides")
-    assert generate_error_message(base.clone(), "ns", "Bad-Name", .None, .None).contains("schema name")
-    assert generate_error_message(base.clone(), "ns", "type", .None, .None).contains("schema name")
-    assert generate_error_message(base.clone(), "ns", "Error", .None, .None).contains("collides")
-    assert generate_error_message(base.clone(), "ns", "FieldStatus", .None, .None).contains("collides")
-    assert generate_error_message(base.clone(), "ns", "Small", .Some("Same"), .Some("Same")).contains("differ")
-    assert generate_error_message(base.clone(), "ns", "Small", .Some("SmallAvailability"), .None).contains("collides")
-    assert generate_error_message(base.clone(), "ns", "Small", .None, .Some("SmallAvailability")).contains("collides")
+    assert generate_error_message(base, "ns", "Small", .Some("Bad-Name"), .None).contains("fields name")
+    assert generate_error_message(base, "ns", "Small", .Some("type"), .None).contains("fields name")
+    assert generate_error_message(base, "ns", "Small", .Some("lowercase"), .None).contains("fields name")
+    assert generate_error_message(base, "ns", "Small", .Some("123"), .None).contains("fields name")
+    assert generate_error_message(base, "ns", "Small", .Some(""), .None).contains("fields name")
+    assert generate_error_message(base, "ns", "Small", .Some("Error"), .None).contains("collides")
+    assert generate_error_message(base, "ns", "Small", .Some("FieldStatus"), .None).contains("collides")
+    assert generate_error_message(base, "ns", "Small", .None, .Some("Bad-Conds")).contains("conditions name")
+    assert generate_error_message(base, "ns", "Small", .None, .Some("Error")).contains("collides")
+    assert generate_error_message(base, "ns", "Small", .None, .Some("FieldStatus")).contains("collides")
+    assert generate_error_message(base, "ns", "Bad-Name", .None, .None).contains("schema name")
+    assert generate_error_message(base, "ns", "type", .None, .None).contains("schema name")
+    assert generate_error_message(base, "ns", "Error", .None, .None).contains("collides")
+    assert generate_error_message(base, "ns", "FieldStatus", .None, .None).contains("collides")
+    assert generate_error_message(base, "ns", "Small", .Some("Same"), .Some("Same")).contains("differ")
+    assert generate_error_message(base, "ns", "Small", .Some("SmallAvailability"), .None).contains("collides")
+    assert generate_error_message(base, "ns", "Small", .None, .Some("SmallAvailability")).contains("collides")
 
     assert parse_args(["-i", "x.json", "-ns", "bad-ns"]).is_err()
     assert parse_args(["-i", "x.json", "-ns", "type"]).is_err()
@@ -437,7 +437,7 @@ test "schema_uses_regex inspects nested checks without source scanning" {
 test "nested and duplicate-group oneOf rules resolve independently" {
     let schema: str = r#"{"version":1,"fields":{"a":{},"b":{},"c":{},"d":{},"e":{},"f":{},"stop":{}},"rules":[{"type":"oneOf","group":"route","branches":{"left":["a"],"right":["b"]}},{"type":"oneOf","group":"route","branches":{"top":["c"],"bottom":["d"]}},{"type":"anyOf","rules":[{"type":"oneOf","group":"nested","branches":{"x":["e"],"y":["f"]}},{"type":"disables","targets":["e","f"],"when":{"op":"present","field":"stop"},"reason":"stop blocks"}]}]}"#
     let cfg: Config = Config { namespace_name: "oneofpkg", schema_name: "OneOfCheck", fields_name: .None, conditions_name: .None }
-    let src: str = generate(schema.clone(), cfg.clone())?
+    let src: str = generate(schema, cfg)?
     assert src.contains("pub active_route: Option<str>")
     assert src.contains("pub active_route_2: Option<str>")
     assert src.contains("pub active_nested: Option<str>")
@@ -479,7 +479,7 @@ r#"}"#,
 test "ambiguous minLength and array field types preserve runtime values" {
     let schema: str = r#"{"version":1,"fields":{"minText":{},"maxText":{},"unconstrained":{"isEmpty":"array"},"mixed":{"isEmpty":"array"},"mixedGate":{},"mixedNumGate":{}},"rules":[{"type":"check","field":"minText","op":"minLength","value":2,"reason":"min two"},{"type":"check","field":"maxText","op":"maxLength","value":2,"reason":"max two"},{"type":"enabledWhen","field":"mixedGate","when":{"op":"contains","field":"mixed","value":"x"},"reason":"needs x"},{"type":"enabledWhen","field":"mixedNumGate","when":{"op":"contains","field":"mixed","value":3},"reason":"needs 3"}]}"#
     let cfg: Config = Config { namespace_name: "inferpkg", schema_name: "InferCheck", fields_name: .None, conditions_name: .None }
-    let src: str = generate(schema.clone(), cfg.clone())?
+    let src: str = generate(schema, cfg)?
     assert src.contains("pub min_text: Option<std.json.Value>")
     assert src.contains("pub max_text: Option<std.json.Value>")
     assert src.contains("pub unconstrained: Option<Vec<std.json.Value>>")
@@ -652,7 +652,7 @@ test "CLI rejects conflicting modes and supports composed stdin" {
     }
     assert composed_stdin.value_schema_path == "-"
     assert composed_stdin.schema_name == "U"
-    assert writes_stdout(composed_stdin.clone())
+    assert writes_stdout(composed_stdin)
 
     let composed_stdin_o: CliOptions = match parse_args(["-i", "u.umpire.json", "-value-schema", "-", "-ns", "ns", "-o", "/tmp/o"]) {
         .Ok(o) => o,
@@ -682,22 +682,22 @@ test "CLI rejects conflicting modes and supports composed stdin" {
 
 test "exact integer classification uses JSON number text" {
     let p_precise: std.json.Value = std.json.Value.parse("1.0000000000000001")?
-    assert !ju_is_integral_number(p_precise.clone())
-    assert !ju_is_safe_integer(p_precise.clone())
+    assert !ju_is_integral_number(p_precise)
+    assert !ju_is_safe_integer(p_precise)
     let (_, ok_precise, safe_precise) = ju_int_parts(p_precise)
     assert !ok_precise
     assert !safe_precise
 
     let p_exp: std.json.Value = std.json.Value.parse("1e3")?
-    assert ju_is_integral_number(p_exp.clone())
-    assert ju_is_safe_integer(p_exp.clone())
+    assert ju_is_integral_number(p_exp)
+    assert ju_is_safe_integer(p_exp)
     let (v_exp, ok_exp, safe_exp) = ju_int_parts(p_exp)
     assert v_exp == 1000
     assert ok_exp && safe_exp
 
     let p_neg_zero: std.json.Value = std.json.Value.parse("-0.0")?
-    assert ju_is_integral_number(p_neg_zero.clone())
-    assert ju_is_safe_integer(p_neg_zero.clone())
+    assert ju_is_integral_number(p_neg_zero)
+    assert ju_is_safe_integer(p_neg_zero)
     let (v_neg_zero, ok_neg_zero, safe_neg_zero) = ju_int_parts(p_neg_zero)
     assert v_neg_zero == 0 && ok_neg_zero && safe_neg_zero
 
@@ -706,14 +706,14 @@ test "exact integer classification uses JSON number text" {
     assert v_frac_int == 42 && ok_frac_int && safe_frac_int
 
     let p_half: std.json.Value = std.json.Value.parse("1.5")?
-    assert !ju_is_integral_number(p_half.clone())
+    assert !ju_is_integral_number(p_half)
     assert !ju_is_safe_integer(p_half)
     let (_, ok_half, _) = ju_int_parts(std.json.Value.parse("1.5")?)
     assert !ok_half
 
     let p_big: std.json.Value = std.json.Value.parse("9007199254740992")?
-    assert ju_is_integral_number(p_big.clone())
-    assert !ju_is_safe_integer(p_big.clone())
+    assert ju_is_integral_number(p_big)
+    assert !ju_is_safe_integer(p_big)
     let (_, ok_big, safe_big) = ju_int_parts(p_big)
     assert ok_big && !safe_big
 
@@ -726,8 +726,8 @@ test "exact integer classification uses JSON number text" {
     assert v_minus_exp == 1 && ok_minus_exp && safe_minus_exp
 
     let p_huge_exp: std.json.Value = std.json.Value.parse("1e400")?
-    assert ju_is_integral_number(p_huge_exp.clone())
-    assert !ju_is_safe_integer(p_huge_exp.clone())
+    assert ju_is_integral_number(p_huge_exp)
+    assert !ju_is_safe_integer(p_huge_exp)
     let (_, ok_huge, safe_huge) = ju_int_parts(p_huge_exp)
     assert ok_huge && !safe_huge
 

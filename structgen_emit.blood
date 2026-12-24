@@ -19,7 +19,7 @@ priv fn sg_ref_blood_type(r: StructTypeRef) -> str {
         .Object { name } => name.clone(),
         .Enum { name, .. } => name.clone(),
         .Union { name } => name.clone(),
-        .Array { elem, .. } => "Vec<${sg_ref_blood_type(elem.clone())}>",
+        .Array { elem, .. } => "Vec<${sg_ref_blood_type(elem)}>",
         .Ref { name } => name.clone(),
     }
 }
@@ -70,12 +70,12 @@ priv fn sg_emit_path_index_line(mut out: Code, target_var: str, base_expr: str, 
 }
 
 priv fn sg_emit_static_path(mut out: Code, target_var: str, base_expr: str, wire: str) {
-    let suffix_lit: str = str_literal("/${ju_escape_ptr(wire.clone())}")
+    let suffix_lit: str = str_literal("/${ju_escape_ptr(wire)}")
     out.line("let $target_var: str = u_join_path($base_expr, $suffix_lit)")
 }
 
 priv fn sg_issue_path(mut out: Code, code: str, base_expr: str, wire: str) {
-    let suffix_lit: str = str_literal("/${ju_escape_ptr(wire.clone())}")
+    let suffix_lit: str = str_literal("/${ju_escape_ptr(wire)}")
     out.line("u_issue(mut issues, ${str_literal(code)}, u_join_path($base_expr, $suffix_lit))")
 }
 
@@ -142,7 +142,7 @@ priv fn sg_enum_has_name(spec: StructSpec, name: str) -> bool {
 
 priv fn sg_emit_enum_decl(mut out: Code, spec: StructSpec, td: StructTypeDef) {
     let _ = spec
-    let _ = sg_enum_has_name(spec, td.name.clone())
+    let _ = sg_enum_has_name(spec, td.name)
     out.line("@derive(Eq, Copy)")
     if td.values.len() == 0 {
         out.line("pub enum ${td.name} {}")
@@ -167,7 +167,7 @@ priv fn sg_emit_enum_decl(mut out: Code, spec: StructSpec, td: StructTypeDef) {
         out.indent += 1
         for i in 0..td.values.len() {
             let v: EnumVariant = td.values[i].clone()
-            out.line(".${v.name} => ${sg_wire_literal(v.wire.clone(), td.scalar)}")
+            out.line(".${v.name} => ${sg_wire_literal(v.wire, td.scalar)}")
         }
         out.indent -= 1
         out.line("}")
@@ -185,7 +185,7 @@ priv fn sg_emit_enum_decl(mut out: Code, spec: StructSpec, td: StructTypeDef) {
         out.indent += 1
         for i in 0..td.values.len() {
             let v: EnumVariant = td.values[i].clone()
-            out.line("${sg_wire_literal(v.wire.clone(), td.scalar)} => .Some(.${v.name})")
+            out.line("${sg_wire_literal(v.wire, td.scalar)} => .Some(.${v.name})")
         }
         out.line("_ => .None")
         out.indent -= 1
@@ -204,7 +204,7 @@ priv fn sg_emit_object_decl(mut out: Code, td: StructTypeDef) {
         out.indent += 1
         for i in 0..td.fields.len() {
             let f: StructField = td.fields[i].clone()
-            let bt: str = sg_ref_blood_type(f.ty.clone())
+            let bt: str = sg_ref_blood_type(f.ty)
             out.line("pub ${f.ident}: Option<$bt> = .None")
         }
         out.indent -= 1
@@ -245,7 +245,7 @@ priv fn sg_emit_union_decl(mut out: Code, td: StructTypeDef) {
                 out.indent += 1
                 for fi in 0..non_disc.len() {
                     let f: StructField = non_disc[fi].clone()
-                    let bt: str = sg_ref_blood_type(f.ty.clone())
+                    let bt: str = sg_ref_blood_type(f.ty)
                     out.line("${f.ident}: Option<$bt> = .None")
                 }
                 out.indent -= 1
@@ -822,7 +822,7 @@ priv fn sg_emit_object_validator(mut out: Code, fn_name: str, fields: Vec<Struct
     for i in 0..fields.len() {
         let f: StructField = fields[i].clone()
         if f.required {
-            out.line("if u_get(v.clone(), ${str_literal(f.name.clone())}) is .None {")
+            out.line("if u_get(v.clone(), ${str_literal(f.name)}) is .None {")
             out.indent += 1
             sg_issue_path(mut out, "required", "path", f.name)
             out.indent -= 1
@@ -834,7 +834,7 @@ priv fn sg_emit_object_validator(mut out: Code, fn_name: str, fields: Vec<Struct
         let f: StructField = fields[i].clone()
         mut_ctr += 1
         let fid: u64 = mut_ctr
-        out.line("if u_get(v.clone(), ${str_literal(f.name.clone())}) is .Some(u_fv_$fid) {")
+        out.line("if u_get(v.clone(), ${str_literal(f.name)}) is .Some(u_fv_$fid) {")
         out.indent += 1
         sg_emit_static_path(mut out, "u_fp_$fid", "path", f.name)
         sg_emit_validate_ref(mut out, f.ty.clone(), "u_fv_$fid", "u_fp_$fid", mut mut_ctr)
@@ -1011,15 +1011,15 @@ priv fn sg_emit_union_validator(mut out: Code, td: StructTypeDef) {
     out.line("return")
     out.indent -= 1
     out.line("}")
-    let disc_suffix_lit: str = str_literal("/${ju_escape_ptr(td.discriminator.clone())}")
+    let disc_suffix_lit: str = str_literal("/${ju_escape_ptr(td.discriminator)}")
     out.line("let u_dp: str = u_join_path(path, $disc_suffix_lit)")
-    out.line("if u_get(v.clone(), ${str_literal(td.discriminator.clone())}) is .None {")
+    out.line("if u_get(v.clone(), ${str_literal(td.discriminator)}) is .None {")
     out.indent += 1
     out.line("u_issue(mut issues, \"required\", u_dp)")
     out.line("return")
     out.indent -= 1
     out.line("}")
-    out.line("let u_dv: std.json.Value = u_get(v.clone(), ${str_literal(td.discriminator.clone())}) ?? .Null")
+    out.line("let u_dv: std.json.Value = u_get(v.clone(), ${str_literal(td.discriminator)}) ?? .Null")
     out.line("let u_ds: str = \"\"")
     out.line("if u_dv is .Str { value: u_s } {")
     out.indent += 1
@@ -1035,7 +1035,7 @@ priv fn sg_emit_union_validator(mut out: Code, td: StructTypeDef) {
     for bi in 0..td.branches.len() {
         let br: UnionBranchDef = td.branches[bi].clone()
         let kw: str = if bi == 0 { "if" } else { "} else if" }
-        out.line("$kw u_ds == ${str_literal(br.wire.clone())} {")
+        out.line("$kw u_ds == ${str_literal(br.wire)} {")
         out.indent += 1
         out.line("let u_allowed: Vec<str> = [")
         out.indent += 1
@@ -1059,7 +1059,7 @@ priv fn sg_emit_union_validator(mut out: Code, td: StructTypeDef) {
         out.line("}")
         for ri in 0..br.required.len() {
             let rw: str = br.required[ri].clone()
-            out.line("if u_get(v.clone(), ${str_literal(rw.clone())}) is .None {")
+            out.line("if u_get(v.clone(), ${str_literal(rw)}) is .None {")
             out.indent += 1
             sg_issue_path(mut out, "required", "path", rw)
             out.indent -= 1
@@ -1073,7 +1073,7 @@ priv fn sg_emit_union_validator(mut out: Code, td: StructTypeDef) {
             }
             mut_ctr += 1
             let fid: u64 = mut_ctr
-            out.line("if u_get(v.clone(), ${str_literal(f.name.clone())}) is .Some(u_fv_$fid) {")
+            out.line("if u_get(v.clone(), ${str_literal(f.name)}) is .Some(u_fv_$fid) {")
             out.indent += 1
             sg_emit_static_path(mut out, "u_fp_$fid", "path", f.name)
             sg_emit_validate_ref(mut out, f.ty.clone(), "u_fv_$fid", "u_fp_$fid", mut mut_ctr)
@@ -1102,8 +1102,8 @@ priv fn sg_emit_array_decoder_helper(
     elem: StructTypeRef,
     mut arr_ctr: u64,
 ) {
-    let elem_ty: str = sg_ref_blood_type(elem.clone())
-    let elem_expr: str = sg_decode_expr(elem.clone(), "items[i].clone()", mut helpers, mut arr_ctr)
+    let elem_ty: str = sg_ref_blood_type(elem)
+    let elem_expr: str = sg_decode_expr(elem, "items[i].clone()", mut helpers, mut arr_ctr)
     helpers.line("priv fn $helper_name(v: std.json.Value) -> Option<Vec<$elem_ty>> {")
     helpers.indent += 1
     helpers.line("if v is .List { items } {")
@@ -1166,7 +1166,7 @@ priv fn sg_decode_expr(
     arr_ctr += 1
     let helper_name: str = "u_dec_arr_$arr_ctr"
     if r is .Array { elem, .. } {
-        sg_emit_array_decoder_helper(mut helpers, helper_name.clone(), elem.clone(), mut arr_ctr)
+        sg_emit_array_decoder_helper(mut helpers, helper_name, elem, mut arr_ctr)
     }
     "${helper_name}($value_expr)"
 }
@@ -1188,10 +1188,10 @@ priv fn sg_emit_object_decoder(
         let f: StructField = fields[i].clone()
         mut_ctr += 1
         let fid: u64 = mut_ctr
-        let bt: str = sg_ref_blood_type(f.ty.clone())
-        out.line("if u_get(v.clone(), ${str_literal(f.name.clone())}) is .Some(u_fv_$fid) {")
+        let bt: str = sg_ref_blood_type(f.ty)
+        out.line("if u_get(v.clone(), ${str_literal(f.name)}) is .Some(u_fv_$fid) {")
         out.indent += 1
-        let expr: str = sg_decode_expr(f.ty.clone(), "u_fv_$fid.clone()", mut helpers, mut arr_ctr)
+        let expr: str = sg_decode_expr(f.ty, "u_fv_$fid.clone()", mut helpers, mut arr_ctr)
         out.line("let u_de_$fid: Option<$bt> = $expr")
         out.line("match move u_de_$fid {")
         out.indent += 1
@@ -1265,7 +1265,7 @@ priv fn sg_emit_union_decoder(
     out.indent += 1
     out.line("if !(v is .Object) { return .None }")
     out.line("let u_ds: str = \"\"")
-    out.line("if u_get(v.clone(), ${str_literal(td.discriminator.clone())}) is .Some(u_dv) {")
+    out.line("if u_get(v.clone(), ${str_literal(td.discriminator)}) is .Some(u_dv) {")
     out.indent += 1
     out.line("if u_dv is .Str { value: s } {")
     out.indent += 1
@@ -1278,7 +1278,7 @@ priv fn sg_emit_union_decoder(
     for bi in 0..td.branches.len() {
         let br: UnionBranchDef = td.branches[bi].clone()
         let kw: str = if bi == 0 { "if" } else { "} else if" }
-        out.line("$kw u_ds == ${str_literal(br.wire.clone())} {")
+        out.line("$kw u_ds == ${str_literal(br.wire)} {")
         out.indent += 1
         let non_disc: Vec<StructField> = []
         for fi in 0..br.fields.len() {
@@ -1294,9 +1294,9 @@ priv fn sg_emit_union_decoder(
                 let f: StructField = non_disc[fi].clone()
                 mut_ctr += 1
                 let fid: u64 = mut_ctr
-                let bt: str = sg_ref_blood_type(f.ty.clone())
-                let expr: str = sg_decode_expr(f.ty.clone(), "u_fv_$fid.clone()", mut helpers, mut arr_ctr)
-                out.line("let u_vf_$fid: Option<$bt> = if u_get(v.clone(), ${str_literal(f.name.clone())}) is .Some(u_fv_$fid) {")
+                let bt: str = sg_ref_blood_type(f.ty)
+                let expr: str = sg_decode_expr(f.ty, "u_fv_$fid.clone()", mut helpers, mut arr_ctr)
+                out.line("let u_vf_$fid: Option<$bt> = if u_get(v.clone(), ${str_literal(f.name)}) is .Some(u_fv_$fid) {")
                 out.indent += 1
                 out.line("let u_vr_$fid: Option<$bt> = $expr")
                 out.line("match move u_vr_$fid {")

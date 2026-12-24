@@ -65,12 +65,12 @@ priv fn base_name(path: str) -> str {
 }
 
 priv fn strip_known_suffix(base: str) -> str {
-    let lower: str = std.text.ascii_lower_str(base.clone())
-    if has_suffix(lower.clone(), ".umpire.json") {
+    let lower: str = std.text.ascii_lower_str(base)
+    if has_suffix(lower, ".umpire.json") {
         let end: u64 = base.len() - ".umpire.json".len()
         return base[0..end].clone()
     }
-    if has_suffix(lower.clone(), ".umpire") {
+    if has_suffix(lower, ".umpire") {
         let end: u64 = base.len() - ".umpire".len()
         return base[0..end].clone()
     }
@@ -133,11 +133,11 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
     let i: u64 = 0
     while i < args.len() {
         let arg: str = args[i].clone()
-        let (name, inline_val) = split_flag_eq(arg.clone())
+        let (name, inline_val) = split_flag_eq(arg)
         if name == "-h" || name == "--help" {
             return .Ok(CliOptions { help: true })
         }
-        if !is_value_flag(name.clone()) {
+        if !is_value_flag(name) {
             return .Err("unknown flag: $arg")
         }
         let value: str = if inline_val is .Some(v) {
@@ -187,12 +187,12 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
     if ns.len() == 0 {
         return .Err("missing required flag: -ns (--namespace / -pkg)")
     }
-    if !valid_namespace(ns.clone()) {
+    if !valid_namespace(ns) {
         return .Err("invalid namespace \"$ns\": expected dot-separated Blood identifiers")
     }
     let stem_source: str = if profile_path.len() > 0 { profile_path.clone() } else { input_path.clone() }
-    let stem: str = strip_known_suffix(base_name(stem_source.clone()))
-    let schema_name: str = if stem.len() > 0 { safe_type(stem.clone()) } else { "Schema" }
+    let stem: str = strip_known_suffix(base_name(stem_source))
+    let schema_name: str = if stem.len() > 0 { safe_type(stem) } else { "Schema" }
     let snake_stem: str = if stem.len() > 0 {
         let s: str = to_snake(stem)
         if s.len() > 0 { s } else { "schema" }
@@ -200,7 +200,7 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
         "schema"
     }
     let fields_name: str = if fields_override is .Some(f) {
-        if !valid_type_identifier(f.clone()) {
+        if !valid_type_identifier(f) {
             return .Err("invalid fields name \"$f\": expected a Blood type identifier")
         }
         if f == "Error" || f == "FieldStatus" {
@@ -211,7 +211,7 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
         "${schema_name}Fields"
     }
     let conditions_name: str = if conditions_override is .Some(c) {
-        if !valid_type_identifier(c.clone()) {
+        if !valid_type_identifier(c) {
             return .Err("invalid conditions name \"$c\": expected a Blood type identifier")
         }
         if c == "Error" || c == "FieldStatus" {
@@ -247,20 +247,20 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
     })
 }
 
-pub fn writes_stdout(opts: CliOptions) -> bool {
-    let primary_stdin: bool = opts.profile_path == "-"
-        || opts.input_path == "-"
-        || opts.value_schema_path == "-"
-    primary_stdin && opts.output_file is .None && !opts.output_dir_set
+pub fn writes_stdout(options: CliOptions) -> bool {
+    let primary_stdin: bool = options.profile_path == "-"
+        || options.input_path == "-"
+        || options.value_schema_path == "-"
+    primary_stdin && options.output_file is .None && !options.output_dir_set
 }
 
-pub fn default_output_name(opts: CliOptions) -> str {
-    "${opts.snake_stem}_gen.blood"
+pub fn default_output_name(options: CliOptions) -> str {
+    "${options.snake_stem}_gen.blood"
 }
 
-pub fn output_file_path(opts: CliOptions) -> str {
-    if opts.output_file is .Some(path) {
+pub fn output_file_path(options: CliOptions) -> str {
+    if options.output_file is .Some(path) {
         return path.clone()
     }
-    std.path.join(opts.output_dir.clone(), default_output_name(opts))
+    std.path.join(options.output_dir, default_output_name(options))
 }

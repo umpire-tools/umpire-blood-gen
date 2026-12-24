@@ -99,9 +99,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
     let input_res: Result<str, str> = if opts.input_path == "-" || opts.profile_path == "-" {
         read_stdin_text()
     } else if opts.profile_path.len() > 0 {
-        read_file_text(opts.profile_path.clone())
+        read_file_text(opts.profile_path)
     } else {
-        read_file_text(opts.input_path.clone())
+        read_file_text(opts.input_path)
     }
     if input_res is .Err(msg) {
         std.sys.Stdio.eprintln("error: $msg")
@@ -134,7 +134,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let vs_res: Result<str, str> = if opts.value_schema_path == "-" {
             read_stdin_text()
         } else {
-            read_file_text(opts.value_schema_path.clone())
+            read_file_text(opts.value_schema_path)
         }
         if vs_res is .Err(msg) {
             std.sys.Stdio.eprintln("error: $msg")
@@ -168,20 +168,20 @@ pub fn main() -> u8 needs { std.sys.Host } {
         .Ok(s) => s,
         .Err(_) => "",
     }
-    if writes_stdout(opts.clone()) {
+    if writes_stdout(opts) {
         if !write_stdout(source) {
             std.sys.Stdio.eprintln("error: writing stdout failed")
             return 1
         }
         return 0
     }
-    let out_path: str = output_file_path(opts.clone())
-    let dir: str = parent_dir(out_path.clone())
+    let out_path: str = output_file_path(opts)
+    let dir: str = parent_dir(out_path)
     if make_directory(dir) is .Err(msg) {
         std.sys.Stdio.eprintln("error: $msg")
         return 1
     }
-    if write_file_text(out_path.clone(), source) is .Err(msg) {
+    if write_file_text(out_path, source) is .Err(msg) {
         std.sys.Stdio.eprintln("error: $msg")
         return 1
     }

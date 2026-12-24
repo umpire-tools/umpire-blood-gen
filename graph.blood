@@ -163,7 +163,7 @@ pub fn compute_topo(schema: Schema) -> Vec<str> fails { Error } {
         if rule.kind == "oneOf" {
             continue
         }
-        let sources: Vec<str> = rule_ordering_sources(rule.clone())
+        let sources: Vec<str> = rule_ordering_sources(rule)
         for si in 0..sources.len() {
             let source: str = sources[si].clone()
             for ti in 0..rule.targets.len() {
@@ -215,7 +215,7 @@ pub fn compute_topo(schema: Schema) -> Vec<str> fails { Error } {
         let path: Vec<u64> = []
         for i in 0..n {
             if !visited[i] {
-                if dfs_cycle(i, adj.clone(), mut visited, mut active, mut path) is .Some(cyc) {
+                if dfs_cycle(i, adj, mut visited, mut active, mut path) is .Some(cyc) {
                     let names: Vec<str> = []
                     for j in 0..cyc.len() {
                         names.push(schema.fields[cyc[j]].name.clone())

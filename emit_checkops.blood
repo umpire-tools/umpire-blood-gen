@@ -52,7 +52,7 @@ pub fn emit_check_value_expr(
         }
         if op == "matches" {
             needs.check_matches = true
-            return "u_valid_matches($v, ${str_literal(spec.pattern.clone())})"
+            return "u_valid_matches($v, ${str_literal(spec.pattern)})"
         }
         if op == "minLength" {
             needs.check_len_ge = true
@@ -166,7 +166,7 @@ pub fn emit_check_value_expr(
     }
     if op == "matches" {
         needs.check_matches = true
-        return "match $v { .Str { value: u_s } => u_valid_matches(u_s, ${str_literal(spec.pattern.clone())}), _ => false }"
+        return "match $v { .Str { value: u_s } => u_valid_matches(u_s, ${str_literal(spec.pattern)}), _ => false }"
     }
     if op == "minLength" {
         needs.check_len_ge = true
@@ -215,7 +215,7 @@ pub fn emit_check_option_expr(
     } else if ftype.storage is .Value || ftype.storage is .Struct { .. } || ftype.storage is .Union { .. } {
         var = "u_v"
     }
-    let body: str = emit_check_value_expr(ftype, var.clone(), spec, mut needs)
+    let body: str = emit_check_value_expr(ftype, var, spec, mut needs)
     if body == "false" {
         return "false"
     }
@@ -280,7 +280,7 @@ pub fn emit_check_helpers(mut out: Code, needs: Needs) {
         out.indent += 1
         out.line("try {")
         out.indent += 1
-        out.line("let m = regex.Matcher.compile(pattern, regex.CompileOptions { })?")
+        out.line("let m = regex.Matcher.compile(pattern, regex.CompileOptions {})?")
         out.line("m.matches(s)")
         out.indent -= 1
         out.line("} catch {")

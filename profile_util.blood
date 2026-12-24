@@ -59,7 +59,7 @@ pub fn ju_sorted_keys(obj: std.json.Value) -> Vec<str> {
 
 /// ju_escape_ptr escapes a JSON Pointer token per RFC 6901.
 pub fn ju_escape_ptr(token: str) -> str {
-    let out: str = std.text.replace(token.clone(), "~", "~0")
+    let out: str = std.text.replace(token, "~", "~0")
     std.text.replace(out, "/", "~1")
 }
 
@@ -167,12 +167,12 @@ pub fn ju_int_text_parts(raw: str) -> (i64, bool, bool) {
     if digits.len() == 0 {
         return (0i64, false, false)
     }
-    let all_zero: bool = true
-    for i in 0..digits.len() {
+    let all_zero: bool = for i in 0..digits.len() {
         if digits.byte(i) != '0' {
-            all_zero = false
-            break
+            break false
         }
+    } else {
+        true
     }
     let exponent: i64 = 0
     if has_exp {
@@ -294,7 +294,7 @@ pub fn ju_int_text_parts(raw: str) -> (i64, bool, bool) {
 
 pub fn ju_int_parts(v: std.json.Value) -> (i64, bool, bool) {
     if v is .Number { value: n } {
-        return ju_int_text_parts(n.text.clone())
+        return ju_int_text_parts(n.text)
     }
     (0i64, false, false)
 }
@@ -354,7 +354,7 @@ pub fn ju_equal_primitive(a: std.json.Value, b: std.json.Value) -> bool {
     if a is .Str { value: x } {
         return if b is .Str { value: y } { x == y } else { false }
     }
-    if ju_number_f64(a.clone()) is .Some(x) {
+    if ju_number_f64(a) is .Some(x) {
         if ju_number_f64(b) is .Some(y) {
             return x == y
         }

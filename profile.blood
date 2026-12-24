@@ -1,0 +1,183 @@
+namespace umpire_gen
+
+/// DefinitionIssue describes a single profile definition problem.
+pub struct DefinitionIssue {
+    pub code: str = ""
+    pub path: str = ""
+}
+
+/// Profile wraps the parsed fields of a JSON Schema Composition Profile v1.
+pub struct Profile {
+    pub umpire_json: str = ""
+    pub value_schema_json: str = ""
+}
+
+/// ProfileError fails profile generation while retaining every normalized
+/// definition issue, so callers get typed issues and fail-closed semantics.
+pub struct ProfileError {
+    pub message: str = ""
+    pub issues: Vec<DefinitionIssue> = []
+}
+
+/// ProfileResult holds the result of profile parsing.
+pub struct ProfileResult {
+    pub profile: Profile
+    pub issues: Vec<DefinitionIssue> = []
+}
+
+priv fn pv_parse_json(text: str, message: str) -> std.json.Value fails { Error } {
+    try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => fail Error { message: message.clone() }
+    }
+}
+
+priv fn pv_number_field_is(raw: std.json.Value, key: str, want: f64) -> bool {
+    if ju_obj_get(raw.clone(), key) is .Some(v) {
+        if ju_number_f64(v) is .Some(n) {
+            return n == want
+        }
+    }
+    false
+}
+
+/// pv_parse_profile_document validates profile meta exactly (closed key set,
+/// $schema URI, profileVersion, umpire v1) and collects definition issues.
+priv fn pv_parse_profile_document(raw: std.json.Value) -> ProfileResult fails { Error } {
+    if !(raw is .Object) {
+        fail Error { message: "profile: document must be a JSON object" }
+    }
+    let required: Vec<str> = ["$$schema", "profileVersion", "valueSchema", "umpire"]
+    for i in 0..required.len() {
+        if !ju_obj_has(raw, required[i]) {
+            fail Error { message: "profile: missing required key \"${required[i]}\"" }
+        }
+    }
+    if raw is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if !required.contains(keys[i].clone()) {
+                fail Error { message: "profile: unexpected key \"${keys[i]}\"" }
+            }
+        }
+    }
+    let schema_uri: str = pv_str_field(raw.clone(), "$$schema") ?? ""
+    if schema_uri != PROFILE_SCHEMA_URI {
+        fail Error { message: "profile: $$schema must be \"https://spec.umpire.tools/profiles/json-schema/v1/profile.schema.json\"" }
+    }
+    if !pv_number_field_is(raw.clone(), "profileVersion", 1.0) {
+        fail Error { message: "profile: profileVersion must be 1" }
+    }
+    let vs: std.json.Value = ju_obj_get(raw.clone(), "valueSchema") ?? .Null
+    let umpire: std.json.Value = ju_obj_get(raw.clone(), "umpire") ?? .Null
+    if !pv_number_field_is(umpire.clone(), "version", 1.0) {
+        fail Error { message: "profile: umpire must be a valid v1 document" }
+    }
+    let mut_issues: Vec<DefinitionIssue> = []
+    let meta_issues: Vec<DefinitionIssue> = pv_validate_vs_meta(vs.clone())
+    for i in 0..meta_issues.len() {
+        mut_issues.push(meta_issues[i].clone())
+    }
+    let schema_issues: Vec<DefinitionIssue> = pv_validate_value_schema(vs.clone())
+    for i in 0..schema_issues.len() {
+        mut_issues.push(schema_issues[i].clone())
+    }
+    let cross_issues: Vec<DefinitionIssue> = pv_validate_cross_fields(vs.clone(), umpire.clone())
+    for i in 0..cross_issues.len() {
+        mut_issues.push(cross_issues[i].clone())
+    }
+    ProfileResult {
+        profile: Profile {
+            umpire_json: std.json.Value.encode(umpire),
+            value_schema_json: std.json.Value.encode(vs),
+        },
+        issues: pv_dedupe_sort(mut_issues),
+    }
+}
+
+/// parse_profile parses a canonical inline profile document.
+pub fn parse_profile(profile_json: str) -> ProfileResult fails { Error } {
+    let raw: std.json.Value = pv_parse_json(profile_json.clone(), "invalid JSON")?
+    pv_parse_profile_document(raw)?
+}
+
+/// parse_composed parses separately supplied Umpire and value-schema documents.
+pub fn parse_composed(umpire_json: str, value_schema_json: str) -> ProfileResult fails { Error } {
+    if umpire_json.len() == 0 {
+        fail Error { message: "umpire document is required" }
+    }
+    if value_schema_json.len() == 0 {
+        fail Error { message: "value-schema is required for composed profile" }
+    }
+    let umpire: std.json.Value = pv_parse_json(umpire_json.clone(), "umpire document is not valid JSON")?
+    let vs: std.json.Value = pv_parse_json(value_schema_json.clone(), "value-schema document is not valid JSON")?
+    if !pv_number_field_is(umpire.clone(), "version", 1.0) {
+        fail Error { message: "profile: umpire must be a valid v1 document" }
+    }
+    let mut_issues: Vec<DefinitionIssue> = []
+    let meta_issues: Vec<DefinitionIssue> = pv_validate_vs_meta(vs.clone())
+    for i in 0..meta_issues.len() {
+        mut_issues.push(meta_issues[i].clone())
+    }
+    let schema_issues: Vec<DefinitionIssue> = pv_validate_value_schema(vs.clone())
+    for i in 0..schema_issues.len() {
+        mut_issues.push(schema_issues[i].clone())
+    }
+    let cross_issues: Vec<DefinitionIssue> = pv_validate_cross_fields(vs.clone(), umpire.clone())
+    for i in 0..cross_issues.len() {
+        mut_issues.push(cross_issues[i].clone())
+    }
+    ProfileResult {
+        profile: Profile {
+            umpire_json: umpire_json.clone(),
+            value_schema_json: value_schema_json.clone(),
+        },
+        issues: pv_dedupe_sort(mut_issues),
+    }
+}
+
+priv fn pv_generate_result(res: Result<ProfileResult, Error>, label: str) -> ProfileResult fails { ProfileError } {
+    match res {
+        .Ok(r) => r.clone()
+        .Err(e) => fail ProfileError { message: "$label: ${e.message}", issues: [] }
+    }
+}
+
+priv fn pv_generate_source(res: Result<str, Error>, issues: Vec<DefinitionIssue>, label: str) -> str fails { ProfileError } {
+    match res {
+        .Ok(src) => src.clone()
+        .Err(e) => fail ProfileError { message: "$label: ${e.message}", issues: issues.clone() }
+    }
+}
+
+/// generate_profile compiles a profile document into one self-contained Blood
+/// file, failing closed with ProfileError when definition issues exist.
+pub fn generate_profile(profile_json: str, cfg: Config) -> str fails { ProfileError } {
+    let res: ProfileResult = pv_generate_result(try parse_profile(profile_json.clone()), "parse profile")?
+    let mut_issues: Vec<DefinitionIssue> = res.issues.clone()
+    let cfg_issues: Vec<DefinitionIssue> = generation_config_issues(res.profile, cfg)
+    for i in 0..cfg_issues.len() {
+        mut_issues.push(cfg_issues[i].clone())
+    }
+    let issues: Vec<DefinitionIssue> = pv_dedupe_sort(mut_issues)
+    if issues.len() > 0 {
+        fail ProfileError { message: pv_format_issues(issues.clone()), issues }
+    }
+    pv_generate_source(try generate_structural(res.profile, cfg), issues.clone(), "generate from profile")?
+}
+
+/// generate_composed compiles separate Umpire and value-schema documents into
+/// one self-contained Blood file, failing closed on definition issues.
+pub fn generate_composed(umpire_json: str, value_schema_json: str, cfg: Config) -> str fails { ProfileError } {
+    let res: ProfileResult = pv_generate_result(try parse_composed(umpire_json.clone(), value_schema_json.clone()), "parse composed profile")?
+    let mut_issues: Vec<DefinitionIssue> = res.issues.clone()
+    let cfg_issues: Vec<DefinitionIssue> = generation_config_issues(res.profile, cfg)
+    for i in 0..cfg_issues.len() {
+        mut_issues.push(cfg_issues[i].clone())
+    }
+    let issues: Vec<DefinitionIssue> = pv_dedupe_sort(mut_issues)
+    if issues.len() > 0 {
+        fail ProfileError { message: pv_format_issues(issues.clone()), issues }
+    }
+    pv_generate_source(try generate_structural(res.profile, cfg), issues.clone(), "generate from composed profile")?
+}

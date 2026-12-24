@@ -96,8 +96,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
         }
         return 0
     }
-    let input_res: Result<str, str> = if opts.input_path == "-" {
+    let input_res: Result<str, str> = if opts.input_path == "-" || opts.profile_path == "-" {
         read_stdin_text()
+    } else if opts.profile_path.len() > 0 {
+        read_file_text(opts.profile_path.clone())
     } else {
         read_file_text(opts.input_path.clone())
     }
@@ -115,12 +117,50 @@ pub fn main() -> u8 needs { std.sys.Host } {
         fields_name: .Some(opts.fields_name.clone()),
         conditions_name: .Some(opts.conditions_name.clone()),
     }
-    let gen_res: Result<str, Error> = try generate(input_text, cfg)
-    if gen_res is .Err(err) {
-        std.sys.Stdio.eprintln("error: ${err.message}")
+    let profile_mode: bool = opts.profile_path.len() > 0
+    let composed_mode: bool = opts.value_schema_path.len() > 0
+    let gen: Result<str, str> = if profile_mode {
+        match try generate_profile(input_text, cfg) {
+            .Ok(src) => .Ok(src),
+            .Err(e) => {
+                std.sys.Stdio.eprintln("error: ${e.message}")
+                for i in 0..e.issues.len() {
+                    std.sys.Stdio.eprintln("  ${e.issues[i].code} at ${e.issues[i].path}")
+                }
+                return 1
+            }
+        }
+    } else if composed_mode {
+        let vs_res: Result<str, str> = read_file_text(opts.value_schema_path.clone())
+        if vs_res is .Err(msg) {
+            std.sys.Stdio.eprintln("error: $msg")
+            return 1
+        }
+        let vs_text: str = match vs_res {
+            .Ok(t) => t,
+            .Err(_) => "",
+        }
+        match try generate_composed(input_text, vs_text, cfg) {
+            .Ok(src) => .Ok(src),
+            .Err(e) => {
+                std.sys.Stdio.eprintln("error: ${e.message}")
+                for i in 0..e.issues.len() {
+                    std.sys.Stdio.eprintln("  ${e.issues[i].code} at ${e.issues[i].path}")
+                }
+                return 1
+            }
+        }
+    } else {
+        match try generate(input_text, cfg) {
+            .Ok(src) => .Ok(src),
+            .Err(err) => .Err(err.message.clone()),
+        }
+    }
+    if gen is .Err(msg) {
+        std.sys.Stdio.eprintln("error: $msg")
         return 1
     }
-    let source: str = match gen_res {
+    let source: str = match gen {
         .Ok(s) => s,
         .Err(_) => "",
     }

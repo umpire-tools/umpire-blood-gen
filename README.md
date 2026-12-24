@@ -1,8 +1,8 @@
 # umpire-blood-gen
 
-Generate typed, self-contained Blood source from `.umpire.json` schemas (`umpire-spec` v1.2.0). The output is a single Blood file with structs, condition fields, inferred field types, and pure `check()` / `challenge()` functions.
+Generate typed, self-contained Blood source from `.umpire.json` schemas (`umpire-spec` v1.2.0) and from JSON Schema Composition Profile v1 documents. The output is a single Blood file with structs, enums, tagged-union enums, condition fields, inferred field types, and pure `check()` / `challenge()` functions.
 
-Stage 1 covers single-schema generation. Composed profiles are deferred to Stage 2.
+Stage 1 covers single-schema generation. Stage 2 adds profile parsing, fail-closed definition validation, structural codegen (`structgen`), and the merged structural + availability generator.
 
 ## Quick Start
 
@@ -19,13 +19,21 @@ blood build umpire_gen.main -o umpire-blood-gen
 
 # Generate from stdin to stdout
 cat checkout.umpire.json | ./umpire-blood-gen -i - -ns availability > checkout_gen.blood
+
+# Generate from a JSON Schema Composition Profile v1 document
+./umpire-blood-gen -profile workflow.profile.json -ns availability
+
+# Composed mode: umpire document plus a separate value schema
+./umpire-blood-gen -i workflow.umpire.json -value-schema workflow.value.json -ns availability
 ```
 
 Flags:
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `-i` | Input `.umpire.json` path (use `-` for stdin) | **required** |
+| `-i` | Input `.umpire.json` path (use `-` for stdin) | required (or `-profile`) |
+| `-profile`, `--profile` | JSON Schema Composition Profile v1 document (use `-` for stdin) | required (or `-i`) |
+| `-value-schema`, `--value-schema` | Value-schema document for composed mode (alongside `-i`) | |
 | `-o` | Output directory | `.` |
 | `-output-file`, `--output-file` | Exact output file path (overrides `-o` + derived name) | derived from `-i` |
 | `-ns`, `--namespace`, `-pkg` | Blood namespace for the generated file | **required** |
@@ -48,11 +56,47 @@ let source: str = generate(schema_json, Config {
 
 `parse_schema(schema_json)` returns the validated internal `Schema`.
 
+### Profile API
+
+```blood
+// Parse a profile document; issues are returned normalized (deduped, sorted).
+let r: ProfileResult = parse_profile(profile_json)?
+
+// Fail-closed generation: when definition issues exist, generate_profile fails
+// with ProfileError { message, issues } carrying the typed issue list.
+let src: str = generate_profile(profile_json, cfg)?
+
+// Composed mode from separate documents.
+let src: str = generate_composed(umpire_json, value_schema_json, cfg)?
+```
+
+Profile definition validation enforces the closed Profile v1 vocabulary: exact
+top-level keys, `$schema`/`profileVersion`, a closed JSON Schema Draft 2020-12
+keyword allowlist, local `$defs` references (no dangling, cyclic, or external
+refs), tagged-union discriminator rules, cross-field correspondence between
+`valueSchema.properties` and `umpire.fields`, `isEmpty` compatibility,
+default-value validation, safe integer bounds, and generated symbol collision
+checks. Issues use exact `{ code, path }` JSON Pointer tuples.
+
+The merged generator emits one self-contained file: named structs for objects,
+real enums for string/number/bool enums, tagged-union enums for discriminated
+`oneOf` branches, `StructuralIssue`, `validate_<snake>_json` (raw JSON
+validation), and `decode_<snake>` (strict typed decode) — with Umpire
+availability (`check`, `challenge`, `FieldStatus`, `<Schema>Availability`)
+evaluated directly over the richer structural field types, and zero duplicate
+declarations.
+
 ## Project Layout
 
 | File | Purpose |
 |------|---------|
 | `main.blood`, `cli.blood` | CLI entrypoint, flag parsing, output path/name derivation |
+| `profile.blood` | Public profile API: `parse_profile`, `parse_composed`, `generate_profile`, `generate_composed`, `ProfileError` |
+| `profile_validate.blood` | Closed-vocabulary definition validation and issue normalization |
+| `profile_util.blood` | Shared JSON pointer/object helpers for profile validation and structgen |
+| `structgen_build.blood` | Structural IR types (`StructSpec`, `StructTypeDef`, ...) and valueSchema → IR builder |
+| `structgen_emit.blood` | Structural Blood emission: enums, tagged unions, validators, decoders |
+| `structural.blood` | Merged structural + availability generation |
 | `codegen.blood` | Top-level `generate`, structs, availability serialization, check/challenge emission |
 | `schema.blood`, `schema_parse.blood` | Closed-member v1.2.0 parsing and validation |
 | `infer.blood` | Field/condition type inference and helper-need tracking |
@@ -63,6 +107,7 @@ let source: str = generate(schema_json, Config {
 | `naming.blood` | Identifier casing, keyword escaping, string/number literals |
 | `error.blood` | Shared `Error` type |
 | `conformance_tests.blood` | Generates, compiles, and runs every `spec/conformance/` fixture |
+| `profile_conformance_tests.blood` | Profile definition-failure and positive-fixture conformance over `spec/profiles/conformance/` |
 | `codegen_tests.blood` | Unit tests for naming, inference, CLI, cycles, challenge |
 
 ## Generated Output
@@ -96,3 +141,5 @@ make build   # blood build umpire_gen.main -o umpire-blood-gen
 ```
 
 The conformance suite loads `spec/conformance/index.json` (or `$UMPIRE_SPEC_CONFORMANCE_DIR`), generates code for every fixture, compiles and runs it in a temporary Blood package, and compares `Availability.to_value()` against each fixture's `expectedAvailability`.
+
+The profile conformance suite loads `spec/profiles/conformance/index.json` (or `$UMPIRE_SPEC_PROFILES_CONFORMANCE_DIR`), asserts fail-closed `ProfileError` with exact `{ code, path }` issues for every definition failure, and for every positive fixture compiles and runs the generated file, comparing `validate_<snake>_json` output against `expectedStructure` and `decode` + `check` output against `expectedAvailability`.

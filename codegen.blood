@@ -118,6 +118,76 @@ priv fn emit_decode_assignment(mut out: Code, ident: str, ftype: FieldType) {
         out.line("}")
         return
     }
+    if ftype.storage is .Int {
+        out.line("let u_num = values[i].as_f64()")
+        out.line("if u_num is .Some(u_n) {")
+        out.indent += 1
+        out.line("if std.f64.is_finite(u_n) && u_n == std.f64.floor(u_n) {")
+        out.indent += 1
+        out.line("out.$ident = .Some(u_n.to_i64())")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    if ftype.storage is .Enum { name, scalar } {
+        if scalar is .String {
+            out.line("if values[i] is .Str { value: u_s } {")
+            out.indent += 1
+            out.line("if ${name}.from_wire(u_s.clone()) is .Some(u_e) {")
+            out.indent += 1
+            out.line("out.$ident = .Some(u_e)")
+            out.indent -= 1
+            out.line("}")
+            out.indent -= 1
+            out.line("}")
+            return
+        }
+        if scalar is .Number {
+            out.line("let u_num = values[i].as_f64()")
+            out.line("if u_num is .Some(u_n) {")
+            out.indent += 1
+            out.line("if ${name}.from_wire(u_n) is .Some(u_e) {")
+            out.indent += 1
+            out.line("out.$ident = .Some(u_e)")
+            out.indent -= 1
+            out.line("}")
+            out.indent -= 1
+            out.line("}")
+            return
+        }
+        out.line("if values[i] is .Bool { value: u_b } {")
+        out.indent += 1
+        out.line("if ${name}.from_wire(u_b) is .Some(u_e) {")
+        out.indent += 1
+        out.line("out.$ident = .Some(u_e)")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    if ftype.storage is .Struct { name: sname } {
+        out.line("if u_dec_${sname}(values[i]) is .Some(u_x) {")
+        out.indent += 1
+        out.line("out.$ident = .Some(u_x)")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    if ftype.storage is .Union { name: uname } {
+        out.line("if u_dec_${uname}(values[i]) is .Some(u_x) {")
+        out.indent += 1
+        out.line("out.$ident = .Some(u_x)")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    if ftype.storage is .Array { elem } {
+        emit_array_decode_assignment(mut out, ident, elem, 0)
+        return
+    }
     if ftype.storage is .VecValue {
         out.line("if values[i] is .List { items: u_items } {")
         out.indent += 1
@@ -139,6 +209,65 @@ priv fn emit_decode_assignment(mut out: Code, ident: str, ftype: FieldType) {
     out.line("} else {")
     out.indent += 1
     out.line("out.$ident = .Some(values[i].clone())")
+    out.indent -= 1
+    out.line("}")
+}
+
+/// emit_array_decode_assignment emits strict element-wise decoding of a JSON
+/// array into an Option<Vec<T>> field; any bad element leaves the field unset.
+priv fn emit_array_decode_assignment(mut out: Code, ident: str, elem: StorageType, depth: u64) {
+    emit_array_elem_decode(mut out, elem, depth, "out.$ident", "values[i]")
+}
+
+priv fn emit_array_elem_decode(mut out: Code, elem: StorageType, depth: u64, target: str, src: str) {
+    let it: str = "u_it${depth}"
+    let ev: str = "u_ev${depth}"
+    let xs: str = "u_xs${depth}"
+    let ok: str = "u_ok${depth}"
+    out.line("if $src is .List { items: u_items$depth } {")
+    out.indent += 1
+    out.line("let $ok: bool = true")
+    out.line("let $xs: Vec<${elem.blood_type()}> = []")
+    out.line("for $it in u_items$depth.view_of() {")
+    out.indent += 1
+    match elem {
+        .Str => out.line("let $ev: Option<str> = if $it is .Str { value: u_s } { .Some(u_s.clone()) } else { .None }")
+        .F64 => out.line("let $ev: Option<f64> = $it.as_f64()")
+        .Int => out.line("let $ev: Option<i64> = u_dec_int($it)")
+        .Bool => out.line("let $ev: Option<bool> = if $it is .Bool { value: u_b } { .Some(u_b) } else { .None }")
+        .Enum { name, scalar } => {
+            if scalar is .String {
+                out.line("let $ev: Option<${name}> = if $it is .Str { value: u_s } { ${name}.from_wire(u_s.clone()) } else { .None }")
+            } else if scalar is .Number {
+                out.line("let $ev: Option<${name}> = match $it.as_f64() { .Some(u_n) => ${name}.from_wire(u_n), .None => .None }")
+            } else {
+                out.line("let $ev: Option<${name}> = if $it is .Bool { value: u_b } { ${name}.from_wire(u_b) } else { .None }")
+            }
+        }
+        .Struct { name } => out.line("let $ev: Option<${name}> = u_dec_${name}($it)")
+        .Union { name } => out.line("let $ev: Option<${name}> = u_dec_${name}($it)")
+        .Value => out.line("let $ev: Option<std.json.Value> = .Some($it.clone())")
+        .VecStr => out.line("let $ev: Option<str> = if $it is .Str { value: u_s } { .Some(u_s.clone()) } else { .None }")
+        .VecF64 => out.line("let $ev: Option<f64> = $it.as_f64()")
+        .VecValue => out.line("let $ev: Option<std.json.Value> = .Some($it.clone())")
+        .Array { elem: elem2 } => emit_array_elem_decode(mut out, elem2, depth + 1, ev.clone(), it.clone())
+    }
+    out.line("if $ev is .Some(u_evv$depth) {")
+    out.indent += 1
+    out.line("$xs.push(u_evv$depth)")
+    out.indent -= 1
+    out.line("} else {")
+    out.indent += 1
+    out.line("$ok = false")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("if $ok {")
+    out.indent += 1
+    out.line("$target = .Some($xs)")
+    out.indent -= 1
+    out.line("}")
     out.indent -= 1
     out.line("}")
 }

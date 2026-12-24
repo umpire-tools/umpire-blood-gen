@@ -48,6 +48,13 @@ pub fn emit_sat_helpers(mut out: Code, fields: Vec<FieldInfo>) {
                 out.line(".None => false")
                 out.indent -= 1
                 out.line("}")
+            } else if fi.ftype.storage is .Enum { .. } {
+                out.line("match v {")
+                out.indent += 1
+                out.line(".Some(u_e) => u_e.to_wire().len() > 0")
+                out.line(".None => false")
+                out.indent -= 1
+                out.line("}")
             } else {
                 out.line("match v {")
                 out.indent += 1
@@ -95,12 +102,23 @@ pub fn emit_sat_helpers(mut out: Code, fields: Vec<FieldInfo>) {
                 out.line("}")
             }
         } else if kind is .Object {
-            out.line("match v {")
-            out.indent += 1
-            out.line(".Some(u_x) => u_x.is_object() && u_x.len() > 0")
-            out.line(".None => false")
-            out.indent -= 1
-            out.line("}")
+            if fi.ftype.storage is .Struct { .. } {
+                out.line("match v {")
+                out.indent += 1
+                out.line(".Some(u_x) => u_x.field_count() > 0")
+                out.line(".None => false")
+                out.indent -= 1
+                out.line("}")
+            } else if fi.ftype.storage is .Union { .. } {
+                out.line("v is .Some(_)")
+            } else {
+                out.line("match v {")
+                out.indent += 1
+                out.line(".Some(u_x) => u_x.is_object() && u_x.len() > 0")
+                out.line(".None => false")
+                out.indent -= 1
+                out.line("}")
+            }
         } else {
             out.line("v is .Some(_)")
         }

@@ -96,6 +96,54 @@ pub fn emit_check_value_expr(
         }
         return "false"
     }
+    if ftype.storage is .Int {
+        if op == "min" {
+            needs.check_min = true
+            return "u_valid_min($v.to_f64(), ${number_literal(spec.value)})"
+        }
+        if op == "max" {
+            needs.check_max = true
+            return "u_valid_max($v.to_f64(), ${number_literal(spec.value)})"
+        }
+        if op == "range" {
+            needs.check_range = true
+            return "u_valid_range($v.to_f64(), ${number_literal(spec.min)}, ${number_literal(spec.max)})"
+        }
+        if op == "integer" {
+            needs.check_integer = true
+            return "u_valid_integer($v.to_f64())"
+        }
+        if op == "minLength" {
+            if -1.0 >= spec.value {
+                return "true"
+            }
+        }
+        return "false"
+    }
+    if ftype.storage is .Enum { name, scalar } {
+        let _ = name
+        if scalar is .String {
+            return emit_check_value_expr(FieldType { kind: .String, storage: .Str }, "${v}.to_wire()", spec, mut needs)
+        }
+        if scalar is .Number {
+            return emit_check_value_expr(FieldType { kind: .Number, storage: .F64 }, "${v}.to_wire().to_f64()", spec, mut needs)
+        }
+        return emit_check_value_expr(FieldType { kind: .Bool, storage: .Bool }, "${v}.to_wire()", spec, mut needs)
+    }
+    if ftype.storage is .Array { .. } {
+        if op == "minLength" {
+            needs.check_len_ge = true
+            return "u_len_ge($v.len(), ${number_literal(spec.value)})"
+        }
+        if op == "maxLength" {
+            needs.check_len_le = true
+            return "u_len_le($v.len(), ${number_literal(spec.value)})"
+        }
+        return "false"
+    }
+    if ftype.storage is .Struct { .. } || ftype.storage is .Union { .. } {
+        return "false"
+    }
     if ftype.storage is .VecStr || ftype.storage is .VecF64 || ftype.storage is .VecValue {
         if op == "minLength" {
             needs.check_len_ge = true
@@ -156,13 +204,15 @@ pub fn emit_check_option_expr(
     mut needs: Needs,
 ) -> str {
     let var: str = "u_s"
-    if ftype.storage is .F64 {
+    if ftype.storage is .F64 || ftype.storage is .Int {
         var = "u_n"
     } else if ftype.storage is .Bool {
         var = "u_b"
-    } else if ftype.storage is .VecStr || ftype.storage is .VecF64 || ftype.storage is .VecValue {
+    } else if ftype.storage is .Enum { .. } {
+        var = "u_e"
+    } else if ftype.storage.is_array() {
         var = "u_xs"
-    } else if ftype.storage is .Value {
+    } else if ftype.storage is .Value || ftype.storage is .Struct { .. } || ftype.storage is .Union { .. } {
         var = "u_v"
     }
     let body: str = emit_check_value_expr(ftype, var.clone(), spec, mut needs)

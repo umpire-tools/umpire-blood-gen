@@ -1,0 +1,1350 @@
+namespace umpire_gen
+
+priv fn sg_scalar_blood_type(s: ScalarKind) -> str {
+    match s {
+        .String => "str"
+        .Bool => "bool"
+        .Int => "i64"
+        .Number => "f64"
+    }
+}
+
+priv fn sg_scalar_wire_type(s: ScalarKind) -> str {
+    sg_scalar_blood_type(s)
+}
+
+priv fn sg_ref_blood_type(r: StructTypeRef) -> str {
+    match r {
+        .Scalar { scalar, .. } => sg_scalar_blood_type(scalar),
+        .Object { name } => name.clone(),
+        .Enum { name, .. } => name.clone(),
+        .Union { name } => name.clone(),
+        .Array { elem, .. } => "Vec<${sg_ref_blood_type(elem.clone())}>",
+        .Ref { name } => name.clone(),
+    }
+}
+
+priv fn sg_int_literal(n: f64) -> str {
+    let i: i64 = n.to_i64()
+    "$i"
+}
+
+priv fn sg_wire_literal(lit: Lit, scalar: ScalarKind) -> str {
+    match lit {
+        .Str { value: s } => str_literal(s),
+        .Bool { value: b } => if b { "true" } else { "false" },
+        .Num { value: n } => if scalar is .Int { sg_int_literal(n) } else { number_literal(n) },
+        .Null => "0",
+    }
+}
+
+priv fn sg_default_wire_literal(scalar: ScalarKind) -> str {
+    match scalar {
+        .String => "\"\"",
+        .Bool => "false",
+        .Int => "0",
+        .Number => "0.0",
+    }
+}
+
+priv fn sg_code_append(mut dst: Code, src: Code) {
+    for i in 0..src.lines.len() {
+        dst.lines.push(src.lines[i].clone())
+    }
+}
+
+priv fn sg_emit_issue(mut out: Code, code: str, path_expr: str) {
+    out.line("u_issue(mut issues, ${str_literal(code)}, ${path_expr})")
+}
+
+priv fn sg_emit_path_index_line(mut out: Code, target_var: str, base_expr: str, idx_var: str) {
+    let b = std.text.Builder.new()
+    b.push_str("let ")
+    b.push_str(target_var)
+    b.push_str(": str = \"$$")
+    b.push_str(base_expr)
+    b.push_str("/$${")
+    b.push_str(idx_var)
+    b.push_str("}\"")
+    out.line(b.finish())
+}
+
+priv fn sg_emit_static_path(mut out: Code, target_var: str, base_expr: str, wire: str) {
+    let suffix: str = "/${ju_escape_ptr(wire.clone())}"
+    out.line("let $target_var: str = \"$$${base_expr}${suffix}\"")
+}
+
+priv fn sg_issue_path(mut out: Code, code: str, base_expr: str, wire: str) {
+    let suffix: str = "/${ju_escape_ptr(wire.clone())}"
+    out.line("u_issue(mut issues, ${str_literal(code)}, \"$$${base_expr}${suffix}\")")
+}
+
+/// sg_emit_structural_types emits StructuralIssue plus enum, object, and union
+/// type declarations. Root struct emission stays with availability codegen.
+pub fn sg_emit_structural_types(mut out: Code, spec: StructSpec) {
+    out.line("/// StructuralIssue describes one raw JSON Schema validation problem.")
+    out.line("pub struct StructuralIssue {")
+    out.indent += 1
+    out.line("pub source: str")
+    out.line("pub code: str")
+    out.line("pub path: str")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("pub fn StructuralIssue.to_value(s: StructuralIssue) -> std.json.Value {")
+    out.indent += 1
+    out.line("let keys: buf<str> = std.buf.new<str>()")
+    out.line("let vals: buf<std.json.Value> = std.buf.new<std.json.Value>()")
+    out.line("std.buf.push(mut keys, \"source\")")
+    out.line("std.buf.push(mut vals, .Str { value: s.source.clone() })")
+    out.line("std.buf.push(mut keys, \"code\")")
+    out.line("std.buf.push(mut vals, .Str { value: s.code.clone() })")
+    out.line("std.buf.push(mut keys, \"path\")")
+    out.line("std.buf.push(mut vals, .Str { value: s.path.clone() })")
+    out.line(".Object { keys: keys, values: vals }")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    for i in 0..spec.types.len() {
+        let td: StructTypeDef = spec.types[i].clone()
+        if td.alias_ref.len() > 0 {
+            continue
+        }
+        if td.kind is .Enum {
+            sg_emit_enum_decl(mut out, spec, td)
+        }
+    }
+    for i in 0..spec.types.len() {
+        let td: StructTypeDef = spec.types[i].clone()
+        if td.alias_ref.len() > 0 {
+            continue
+        }
+        if td.kind is .Object {
+            sg_emit_object_decl(mut out, td)
+        }
+    }
+    for i in 0..spec.types.len() {
+        let td: StructTypeDef = spec.types[i].clone()
+        if td.alias_ref.len() > 0 {
+            continue
+        }
+        if td.kind is .Union {
+            sg_emit_union_decl(mut out, td)
+        }
+    }
+}
+
+priv fn sg_enum_has_name(spec: StructSpec, name: str) -> bool {
+    let _ = spec
+    let _ = name
+    true
+}
+
+priv fn sg_emit_enum_decl(mut out: Code, spec: StructSpec, td: StructTypeDef) {
+    let _ = spec
+    let _ = sg_enum_has_name(spec, td.name.clone())
+    out.line("@derive(Eq, Copy)")
+    if td.values.len() == 0 {
+        out.line("pub enum ${td.name} {}")
+    } else {
+        out.line("pub enum ${td.name} {")
+        out.indent += 1
+        for i in 0..td.values.len() {
+            out.line("${td.values[i].name}")
+        }
+        out.indent -= 1
+        out.line("}")
+    }
+    out.line("")
+    let wire_ty: str = sg_scalar_wire_type(td.scalar)
+    out.line("pub fn ${td.name}.to_wire(e: ${td.name}) -> $wire_ty {")
+    out.indent += 1
+    if td.values.len() == 0 {
+        out.line("let _ = e")
+        out.line(sg_default_wire_literal(td.scalar))
+    } else {
+        out.line("match e {")
+        out.indent += 1
+        for i in 0..td.values.len() {
+            let v: EnumVariant = td.values[i].clone()
+            out.line(".${v.name} => ${sg_wire_literal(v.wire.clone(), td.scalar)}")
+        }
+        out.indent -= 1
+        out.line("}")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("pub fn ${td.name}.from_wire(w: $wire_ty) -> Option<${td.name}> {")
+    out.indent += 1
+    if td.values.len() == 0 {
+        out.line("let _ = w")
+        out.line(".None")
+    } else {
+        out.line("match w {")
+        out.indent += 1
+        for i in 0..td.values.len() {
+            let v: EnumVariant = td.values[i].clone()
+            out.line("${sg_wire_literal(v.wire.clone(), td.scalar)} => .Some(.${v.name})")
+        }
+        out.line("_ => .None")
+        out.indent -= 1
+        out.line("}")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn sg_emit_object_decl(mut out: Code, td: StructTypeDef) {
+    if td.fields.len() == 0 {
+        out.line("pub struct ${td.name} {}")
+    } else {
+        out.line("pub struct ${td.name} {")
+        out.indent += 1
+        for i in 0..td.fields.len() {
+            let f: StructField = td.fields[i].clone()
+            let bt: str = sg_ref_blood_type(f.ty.clone())
+            out.line("pub ${f.ident}: Option<$bt> = .None")
+        }
+        out.indent -= 1
+        out.line("}")
+    }
+    out.line("")
+    out.line("pub fn ${td.name}.field_count(v: ${td.name}) -> u64 {")
+    out.indent += 1
+    out.line("let n: u64 = 0")
+    for i in 0..td.fields.len() {
+        let f: StructField = td.fields[i].clone()
+        out.line("if v.${f.ident} is .Some(_) { n += 1 }")
+    }
+    out.line("n")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn sg_emit_union_decl(mut out: Code, td: StructTypeDef) {
+    if td.branches.len() == 0 {
+        out.line("pub enum ${td.name} {}")
+    } else {
+        out.line("pub enum ${td.name} {")
+        out.indent += 1
+        for bi in 0..td.branches.len() {
+            let br: UnionBranchDef = td.branches[bi].clone()
+            let non_disc: Vec<StructField> = []
+            for fi in 0..br.fields.len() {
+                if br.fields[fi].name != td.discriminator {
+                    non_disc.push(br.fields[fi].clone())
+                }
+            }
+            if non_disc.len() == 0 {
+                out.line("${br.variant}")
+            } else {
+                out.line("${br.variant} {")
+                out.indent += 1
+                for fi in 0..non_disc.len() {
+                    let f: StructField = non_disc[fi].clone()
+                    let bt: str = sg_ref_blood_type(f.ty.clone())
+                    out.line("${f.ident}: Option<$bt> = .None")
+                }
+                out.indent -= 1
+                out.line("}")
+            }
+        }
+        out.indent -= 1
+        out.line("}")
+    }
+    out.line("")
+}
+
+/// sg_emit_structural_helpers emits the shared raw validator/decoder helpers.
+pub fn sg_emit_structural_helpers(mut out: Code) {
+    out.line("priv fn u_issue(mut issues: Vec<StructuralIssue>, code: str, path: str) {")
+    out.indent += 1
+    out.line("issues.push(StructuralIssue { source: \"json-schema\", code: code.clone(), path: path.clone() })")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_get(v: std.json.Value, key: str) -> Option<std.json.Value> {")
+    out.indent += 1
+    out.line("if v is .Object { keys, values } {")
+    out.indent += 1
+    out.line("for i in 0..keys.len() {")
+    out.indent += 1
+    out.line("if keys[i] == key {")
+    out.indent += 1
+    out.line("return .Some(values[i].clone())")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line(".None")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_escape_ptr(s: str) -> str {")
+    out.indent += 1
+    out.line("let out: str = std.text.replace(s.clone(), \"~\", \"~0\")")
+    out.line("std.text.replace(out, \"/\", \"~1\")")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_cp_len(s: str) -> u64 {")
+    out.indent += 1
+    out.line("let n: u64 = 0")
+    out.line("for _cp in s.chars() { n += 1 }")
+    out.line("n")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_json_int_parts(v: std.json.Value) -> (i64, bool, bool) {")
+    out.indent += 1
+    out.line("if v is .Number { .. } {")
+    out.indent += 1
+    out.line("match v.as_f64() {")
+    out.indent += 1
+    out.line(".Some(n) => {")
+    out.indent += 1
+    out.line("if !std.f64.is_finite(n) { return (0, true, false) }")
+    out.line("if n != std.f64.floor(n) { return (0, false, false) }")
+    out.line("if n < -9007199254740991.0 || n > 9007199254740991.0 { return (0, true, false) }")
+    out.line("(n.to_i64(), true, true)")
+    out.indent -= 1
+    out.line("}")
+    out.line(".None => (0i64, false, false)")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("} else {")
+    out.indent += 1
+    out.line("(0i64, false, false)")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_sort_issues(issues: Vec<StructuralIssue>) -> Vec<StructuralIssue> {")
+    out.indent += 1
+    out.line("let out: Vec<StructuralIssue> = []")
+    out.line("for i in 0..issues.len() {")
+    out.indent += 1
+    out.line("let dup: bool = false")
+    out.line("for j in 0..out.len() {")
+    out.indent += 1
+    out.line("if out[j].source == issues[i].source && out[j].code == issues[i].code && out[j].path == issues[i].path { dup = true; break }")
+    out.indent -= 1
+    out.line("}")
+    out.line("if !dup { out.push(issues[i].clone()) }")
+    out.indent -= 1
+    out.line("}")
+    out.line("let n: u64 = out.len()")
+    out.line("for i in 1..n {")
+    out.indent += 1
+    out.line("let j: u64 = i")
+    out.line("while j > 0 {")
+    out.indent += 1
+    out.line("let prev: u64 = j - 1")
+    out.line("let swap: bool = if out[prev].path != out[j].path {")
+    out.indent += 1
+    out.line("std.text.cmp(out[prev].path.clone(), out[j].path.clone()) is .Greater")
+    out.indent -= 1
+    out.line("} else {")
+    out.indent += 1
+    out.line("std.text.cmp(out[prev].code.clone(), out[j].code.clone()) is .Greater")
+    out.indent -= 1
+    out.line("}")
+    out.line("if swap {")
+    out.indent += 1
+    out.line("let a: StructuralIssue = out[prev].clone()")
+    out.line("let b: StructuralIssue = out[j].clone()")
+    out.line("out[prev] = b")
+    out.line("out[j] = a")
+    out.line("j = prev")
+    out.indent -= 1
+    out.line("} else { break }")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("out")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_dec_str(v: std.json.Value) -> Option<str> {")
+    out.indent += 1
+    out.line("match v {")
+    out.indent += 1
+    out.line(".Str { value: s } => .Some(s.clone())")
+    out.line("_ => .None")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_dec_bool(v: std.json.Value) -> Option<bool> {")
+    out.indent += 1
+    out.line("match v {")
+    out.indent += 1
+    out.line(".Bool { value: b } => .Some(b)")
+    out.line("_ => .None")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_dec_f64(v: std.json.Value) -> Option<f64> {")
+    out.indent += 1
+    out.line("if v is .Number { .. } {")
+    out.indent += 1
+    out.line("return v.as_f64()")
+    out.indent -= 1
+    out.line("}")
+    out.line(".None")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_dec_int(v: std.json.Value) -> Option<i64> {")
+    out.indent += 1
+    out.line("let (iv, ok, safe) = u_json_int_parts(v)")
+    out.line("if ok && safe { .Some(iv) } else { .None }")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn sg_emit_scalar_validation(
+    mut out: Code,
+    scalar: ScalarKind,
+    c: StructConstraints,
+    val_var: str,
+    path_var: str,
+    mut ctr: u64,
+) {
+    ctr += 1
+    let id: u64 = ctr
+    if scalar is .String {
+        out.line("match ${val_var} {")
+        out.indent += 1
+        out.line(".Str { value: u_s_$id } => {")
+        out.indent += 1
+        if c.min_length is .Some(n) {
+            out.line("if u_cp_len(u_s_$id) < $n {")
+            out.indent += 1
+            sg_emit_issue(mut out, "minLength", path_var.clone())
+            out.indent -= 1
+            out.line("}")
+        }
+        if c.max_length is .Some(n) {
+            out.line("if u_cp_len(u_s_$id) > $n {")
+            out.indent += 1
+            sg_emit_issue(mut out, "maxLength", path_var.clone())
+            out.indent -= 1
+            out.line("}")
+        }
+        if c.has_const && c.const_lit is .Str { value: s } {
+            out.line("if u_s_$id != ${str_literal(s)} {")
+            out.indent += 1
+            sg_emit_issue(mut out, "const", path_var.clone())
+            out.indent -= 1
+            out.line("}")
+        }
+        out.indent -= 1
+        out.line("}")
+        out.line("_ => {")
+        out.indent += 1
+        sg_emit_issue(mut out, "type", path_var.clone())
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    if scalar is .Bool {
+        out.line("match ${val_var} {")
+        out.indent += 1
+        out.line(".Bool { value: u_b_$id } => {")
+        out.indent += 1
+        if c.has_const && c.const_lit is .Bool { value: b } {
+            let btxt: str = if b { "true" } else { "false" }
+            out.line("if u_b_$id != $btxt {")
+            out.indent += 1
+            sg_emit_issue(mut out, "const", path_var.clone())
+            out.indent -= 1
+            out.line("}")
+        }
+        out.indent -= 1
+        out.line("}")
+        out.line("_ => {")
+        out.indent += 1
+        sg_emit_issue(mut out, "type", path_var.clone())
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    if scalar is .Int {
+        out.line("match ${val_var} {")
+        out.indent += 1
+        out.line(".Number { .. } => {")
+        out.indent += 1
+        out.line("let (u_iv_$id, u_ok_$id, u_safe_$id) = u_json_int_parts(${val_var}.clone())")
+        out.line("if !u_ok_$id {")
+        out.indent += 1
+        sg_emit_issue(mut out, "type", path_var.clone())
+        out.indent -= 1
+        out.line("} else if !u_safe_$id {")
+        out.indent += 1
+        sg_emit_issue(mut out, "safeInteger", path_var.clone())
+        out.indent -= 1
+        out.line("} else {")
+        out.indent += 1
+        if c.minimum is .Some(n) {
+            out.line("if u_iv_$id.to_f64() < ${number_literal(n)} {")
+            out.indent += 1
+            sg_emit_issue(mut out, "minimum", path_var.clone())
+            out.indent -= 1
+            out.line("}")
+        }
+        if c.maximum is .Some(n) {
+            out.line("if u_iv_$id.to_f64() > ${number_literal(n)} {")
+            out.indent += 1
+            sg_emit_issue(mut out, "maximum", path_var.clone())
+            out.indent -= 1
+            out.line("}")
+        }
+        if c.exclusive_minimum is .Some(n) {
+            out.line("if u_iv_$id.to_f64() <= ${number_literal(n)} {")
+            out.indent += 1
+            sg_emit_issue(mut out, "exclusiveMinimum", path_var.clone())
+            out.indent -= 1
+            out.line("}")
+        }
+        if c.exclusive_maximum is .Some(n) {
+            out.line("if u_iv_$id.to_f64() >= ${number_literal(n)} {")
+            out.indent += 1
+            sg_emit_issue(mut out, "exclusiveMaximum", path_var.clone())
+            out.indent -= 1
+            out.line("}")
+        }
+        if c.has_const && c.const_lit is .Num { value: n } {
+            out.line("if u_iv_$id.to_f64() != ${number_literal(n)} {")
+            out.indent += 1
+            sg_emit_issue(mut out, "const", path_var.clone())
+            out.indent -= 1
+            out.line("}")
+        }
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.line("_ => {")
+        out.indent += 1
+        sg_emit_issue(mut out, "type", path_var.clone())
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    // Number
+    out.line("match ${val_var} {")
+    out.indent += 1
+    out.line(".Number { .. } => {")
+    out.indent += 1
+    out.line("match ${val_var}.as_f64() {")
+    out.indent += 1
+    out.line(".Some(u_n_$id) => {")
+    out.indent += 1
+    if c.minimum is .Some(n) {
+        out.line("if u_n_$id < ${number_literal(n)} {")
+        out.indent += 1
+        sg_emit_issue(mut out, "minimum", path_var.clone())
+        out.indent -= 1
+        out.line("}")
+    }
+    if c.maximum is .Some(n) {
+        out.line("if u_n_$id > ${number_literal(n)} {")
+        out.indent += 1
+        sg_emit_issue(mut out, "maximum", path_var.clone())
+        out.indent -= 1
+        out.line("}")
+    }
+    if c.exclusive_minimum is .Some(n) {
+        out.line("if u_n_$id <= ${number_literal(n)} {")
+        out.indent += 1
+        sg_emit_issue(mut out, "exclusiveMinimum", path_var.clone())
+        out.indent -= 1
+        out.line("}")
+    }
+    if c.exclusive_maximum is .Some(n) {
+        out.line("if u_n_$id >= ${number_literal(n)} {")
+        out.indent += 1
+        sg_emit_issue(mut out, "exclusiveMaximum", path_var.clone())
+        out.indent -= 1
+        out.line("}")
+    }
+    if c.has_const && c.const_lit is .Num { value: n } {
+        out.line("if u_n_$id != ${number_literal(n)} {")
+        out.indent += 1
+        sg_emit_issue(mut out, "const", path_var.clone())
+        out.indent -= 1
+        out.line("}")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.line(".None => {")
+    out.indent += 1
+    sg_emit_issue(mut out, "type", path_var.clone())
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("_ => {")
+    out.indent += 1
+    sg_emit_issue(mut out, "type", path_var.clone())
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+}
+
+priv fn sg_emit_validate_ref(
+    mut out: Code,
+    r: StructTypeRef,
+    val_var: str,
+    path_var: str,
+    mut ctr: u64,
+) {
+    if r is .Scalar { scalar, constraints } {
+        sg_emit_scalar_validation(mut out, scalar, constraints.clone(), val_var, path_var, mut ctr)
+        return
+    }
+    if r is .Enum { name, scalar, constraints } {
+        out.line("u_sv_${name}(${val_var}.clone(), ${path_var}, mut issues)")
+        sg_emit_scalar_validation(mut out, scalar, constraints.clone(), val_var, path_var, mut ctr)
+        return
+    }
+    if r is .Object { name } {
+        out.line("u_sv_${name}(${val_var}.clone(), ${path_var}, mut issues)")
+        return
+    }
+    if r is .Union { name } {
+        out.line("u_sv_${name}(${val_var}.clone(), ${path_var}, mut issues)")
+        return
+    }
+    if r is .Ref { name } {
+        out.line("u_sv_${name}(${val_var}.clone(), ${path_var}, mut issues)")
+        return
+    }
+    // Array
+    ctr += 1
+    let id: u64 = ctr
+    if r is .Array { elem, constraints } {
+        out.line("match ${val_var} {")
+        out.indent += 1
+        out.line(".List { items: u_arr_$id } => {")
+        out.indent += 1
+        if constraints.min_items is .Some(n) {
+            out.line("if u_arr_$id.len() < $n {")
+            out.indent += 1
+            sg_emit_issue(mut out, "minItems", path_var.clone())
+            out.indent -= 1
+            out.line("}")
+        }
+        if constraints.max_items is .Some(n) {
+            out.line("if u_arr_$id.len() > $n {")
+            out.indent += 1
+            sg_emit_issue(mut out, "maxItems", path_var.clone())
+            out.indent -= 1
+            out.line("}")
+        }
+        out.line("for u_ai_$id in 0..u_arr_$id.len() {")
+        out.indent += 1
+        out.line("let u_ev_$id: std.json.Value = u_arr_$id[u_ai_$id].clone()")
+        let ep_var: str = "u_ep_$id"
+        let ai_var: str = "u_ai_$id"
+        sg_emit_path_index_line(mut out, ep_var.clone(), path_var.clone(), ai_var)
+        sg_emit_validate_ref(mut out, elem.clone(), "u_ev_$id", ep_var, mut ctr)
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.line("_ => {")
+        out.indent += 1
+        sg_emit_issue(mut out, "type", path_var)
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+    }
+}
+
+priv fn sg_emit_object_validator(mut out: Code, fn_name: str, fields: Vec<StructField>) {
+    out.line("priv fn $fn_name(v: std.json.Value, path: str, mut issues: Vec<StructuralIssue>) {")
+    out.indent += 1
+    out.line("if !(v is .Object) {")
+    out.indent += 1
+    sg_emit_issue(mut out, "type", "path")
+    out.line("return")
+    out.indent -= 1
+    out.line("}")
+    out.line("let u_allowed: Vec<str> = [")
+    out.indent += 1
+    for i in 0..fields.len() {
+        out.line("${str_literal(fields[i].name.clone())},")
+    }
+    out.indent -= 1
+    out.line("]")
+    out.line("if v is .Object { keys, .. } {")
+    out.indent += 1
+    out.line("for u_ki in 0..keys.len() {")
+    out.indent += 1
+    out.line("if !u_allowed.contains(keys[u_ki].clone()) {")
+    out.indent += 1
+    out.line("u_issue(mut issues, \"additionalProperties\", \"$$path/$${u_escape_ptr(keys[u_ki].clone())}\")")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    for i in 0..fields.len() {
+        let f: StructField = fields[i].clone()
+        if f.required {
+            out.line("if u_get(v.clone(), ${str_literal(f.name.clone())}) is .None {")
+            out.indent += 1
+            sg_issue_path(mut out, "required", "path", f.name)
+            out.indent -= 1
+            out.line("}")
+        }
+    }
+    let mut_ctr: u64 = 0
+    for i in 0..fields.len() {
+        let f: StructField = fields[i].clone()
+        mut_ctr += 1
+        let fid: u64 = mut_ctr
+        out.line("if u_get(v.clone(), ${str_literal(f.name.clone())}) is .Some(u_fv_$fid) {")
+        out.indent += 1
+        sg_emit_static_path(mut out, "u_fp_$fid", "path", f.name)
+        sg_emit_validate_ref(mut out, f.ty.clone(), "u_fv_$fid", "u_fp_$fid", mut mut_ctr)
+        out.indent -= 1
+        out.line("}")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn sg_emit_enum_validator(mut out: Code, td: StructTypeDef) {
+    out.line("priv fn u_sv_${td.name}(v: std.json.Value, path: str, mut issues: Vec<StructuralIssue>) {")
+    out.indent += 1
+    if td.scalar is .String {
+        out.line("match v {")
+        out.indent += 1
+        out.line(".Str { value: u_s } => {")
+        out.indent += 1
+        let parts: Vec<str> = []
+        for i in 0..td.values.len() {
+            if td.values[i].wire is .Str { value: s } {
+                parts.push("u_s == ${str_literal(s)}")
+            }
+        }
+        let cond: str = if parts.len() == 0 {
+            "false"
+        } else {
+            std.text.join(parts, " || ")
+        }
+        out.line("if !($cond) {")
+        out.indent += 1
+        sg_emit_issue(mut out, "enum", "path")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.line("_ => {")
+        out.indent += 1
+        sg_emit_issue(mut out, "type", "path")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+    } else if td.scalar is .Bool {
+        out.line("match v {")
+        out.indent += 1
+        out.line(".Bool { value: u_b } => {")
+        out.indent += 1
+        let parts: Vec<str> = []
+        for i in 0..td.values.len() {
+            if td.values[i].wire is .Bool { value: b } {
+                let bt: str = if b { "true" } else { "false" }
+                parts.push("u_b == $bt")
+            }
+        }
+        let cond: str = if parts.len() == 0 {
+            "false"
+        } else {
+            std.text.join(parts, " || ")
+        }
+        out.line("if !($cond) {")
+        out.indent += 1
+        sg_emit_issue(mut out, "enum", "path")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.line("_ => {")
+        out.indent += 1
+        sg_emit_issue(mut out, "type", "path")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+    } else if td.scalar is .Int {
+        out.line("match v {")
+        out.indent += 1
+        out.line(".Number { .. } => {")
+        out.indent += 1
+        out.line("let (u_iv, u_is_int, u_is_safe) = u_json_int_parts(v.clone())")
+        out.line("if !u_is_int {")
+        out.indent += 1
+        sg_emit_issue(mut out, "type", "path")
+        out.indent -= 1
+        out.line("} else if !u_is_safe {")
+        out.indent += 1
+        sg_emit_issue(mut out, "safeInteger", "path")
+        out.indent -= 1
+        out.line("} else {")
+        out.indent += 1
+        let parts: Vec<str> = []
+        for i in 0..td.values.len() {
+            if td.values[i].wire is .Num { value: n } {
+                parts.push("u_iv == ${sg_int_literal(n)}")
+            }
+        }
+        let cond: str = if parts.len() == 0 {
+            "false"
+        } else {
+            std.text.join(parts, " || ")
+        }
+        out.line("if !($cond) {")
+        out.indent += 1
+        sg_emit_issue(mut out, "enum", "path")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.line("_ => {")
+        out.indent += 1
+        sg_emit_issue(mut out, "type", "path")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+    } else {
+        out.line("match v {")
+        out.indent += 1
+        out.line(".Number { .. } => {")
+        out.indent += 1
+        out.line("match v.as_f64() {")
+        out.indent += 1
+        out.line(".Some(u_n) => {")
+        out.indent += 1
+        let parts: Vec<str> = []
+        for i in 0..td.values.len() {
+            if td.values[i].wire is .Num { value: n } {
+                parts.push("u_n == ${number_literal(n)}")
+            }
+        }
+        let cond: str = if parts.len() == 0 {
+            "false"
+        } else {
+            std.text.join(parts, " || ")
+        }
+        out.line("if !($cond) {")
+        out.indent += 1
+        sg_emit_issue(mut out, "enum", "path")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.line(".None => {")
+        out.indent += 1
+        sg_emit_issue(mut out, "type", "path")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.line("_ => {")
+        out.indent += 1
+        sg_emit_issue(mut out, "type", "path")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn sg_emit_union_validator(mut out: Code, td: StructTypeDef) {
+    out.line("priv fn u_sv_${td.name}(v: std.json.Value, path: str, mut issues: Vec<StructuralIssue>) {")
+    out.indent += 1
+    out.line("if !(v is .Object) {")
+    out.indent += 1
+    sg_emit_issue(mut out, "type", "path")
+    out.line("return")
+    out.indent -= 1
+    out.line("}")
+    let disc_suffix: str = "/${ju_escape_ptr(td.discriminator.clone())}"
+    out.line("let u_dp: str = \"$$path${disc_suffix}\"")
+    out.line("if u_get(v.clone(), ${str_literal(td.discriminator.clone())}) is .None {")
+    out.indent += 1
+    out.line("u_issue(mut issues, \"required\", u_dp)")
+    out.line("return")
+    out.indent -= 1
+    out.line("}")
+    out.line("let u_dv: std.json.Value = u_get(v.clone(), ${str_literal(td.discriminator.clone())}) ?? .Null")
+    out.line("let u_ds: str = \"\"")
+    out.line("if u_dv is .Str { value: u_s } {")
+    out.indent += 1
+    out.line("u_ds = u_s.clone()")
+    out.indent -= 1
+    out.line("} else {")
+    out.indent += 1
+    out.line("u_issue(mut issues, \"discriminator\", u_dp)")
+    out.line("return")
+    out.indent -= 1
+    out.line("}")
+    let mut_ctr: u64 = 0
+    for bi in 0..td.branches.len() {
+        let br: UnionBranchDef = td.branches[bi].clone()
+        let kw: str = if bi == 0 { "if" } else { "} else if" }
+        out.line("$kw u_ds == ${str_literal(br.wire.clone())} {")
+        out.indent += 1
+        out.line("let u_allowed: Vec<str> = [")
+        out.indent += 1
+        for fi in 0..br.fields.len() {
+            out.line("${str_literal(br.fields[fi].name.clone())},")
+        }
+        out.indent -= 1
+        out.line("]")
+        out.line("if v is .Object { keys, .. } {")
+        out.indent += 1
+        out.line("for u_ki in 0..keys.len() {")
+        out.indent += 1
+        out.line("if !u_allowed.contains(keys[u_ki].clone()) {")
+        out.indent += 1
+        out.line("u_issue(mut issues, \"additionalProperties\", \"$$path/$${u_escape_ptr(keys[u_ki].clone())}\")")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        for ri in 0..br.required.len() {
+            let rw: str = br.required[ri].clone()
+            out.line("if u_get(v.clone(), ${str_literal(rw.clone())}) is .None {")
+            out.indent += 1
+            sg_issue_path(mut out, "required", "path", rw)
+            out.indent -= 1
+            out.line("}")
+        }
+        for fi in 0..br.fields.len() {
+            let f: StructField = br.fields[fi].clone()
+            if f.name == td.discriminator {
+                continue
+            }
+            mut_ctr += 1
+            let fid: u64 = mut_ctr
+            out.line("if u_get(v.clone(), ${str_literal(f.name.clone())}) is .Some(u_fv_$fid) {")
+            out.indent += 1
+            sg_emit_static_path(mut out, "u_fp_$fid", "path", f.name)
+            sg_emit_validate_ref(mut out, f.ty.clone(), "u_fv_$fid", "u_fp_$fid", mut mut_ctr)
+            out.indent -= 1
+            out.line("}")
+        }
+        out.indent -= 1
+    }
+    if td.branches.len() == 0 {
+        out.line("u_issue(mut issues, \"discriminator\", u_dp)")
+    } else {
+        out.line("} else {")
+        out.indent += 1
+        out.line("u_issue(mut issues, \"discriminator\", u_dp)")
+        out.indent -= 1
+        out.line("}")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn sg_emit_array_decoder_helper(
+    mut helpers: Code,
+    helper_name: str,
+    elem: StructTypeRef,
+    mut ctr: u64,
+) {
+    let elem_ty: str = sg_ref_blood_type(elem.clone())
+    helpers.line("priv fn $helper_name(v: std.json.Value) -> Option<Vec<$elem_ty>> {")
+    helpers.indent += 1
+    helpers.line("if v is .List { items } {")
+    helpers.indent += 1
+    helpers.line("let out: Vec<$elem_ty> = []")
+    helpers.line("for i in 0..items.len() {")
+    helpers.indent += 1
+    let elem_expr: str = sg_decode_expr(elem.clone(), "items[i].clone()", mut helpers, mut ctr)
+    helpers.line("let item_opt: Option<$elem_ty> = $elem_expr")
+    helpers.line("match move item_opt {")
+    helpers.indent += 1
+    helpers.line(".Some(x) => out.push(x)")
+    helpers.line(".None => return .None")
+    helpers.indent -= 1
+    helpers.line("}")
+    helpers.indent -= 1
+    helpers.line("}")
+    helpers.line(".Some(out)")
+    helpers.indent -= 1
+    helpers.line("} else {")
+    helpers.indent += 1
+    helpers.line(".None")
+    helpers.indent -= 1
+    helpers.line("}")
+    helpers.indent -= 1
+    helpers.line("}")
+    helpers.line("")
+}
+
+priv fn sg_decode_expr(
+    r: StructTypeRef,
+    value_expr: str,
+    mut helpers: Code,
+    mut ctr: u64,
+) -> str {
+    if r is .Scalar { scalar, .. } {
+        if scalar is .String {
+            return "u_dec_str($value_expr)"
+        }
+        if scalar is .Bool {
+            return "u_dec_bool($value_expr)"
+        }
+        if scalar is .Int {
+            return "u_dec_int($value_expr)"
+        }
+        return "u_dec_f64($value_expr)"
+    }
+    if r is .Object { name } {
+        return "u_dec_${name}($value_expr)"
+    }
+    if r is .Enum { name, .. } {
+        return "u_dec_${name}($value_expr)"
+    }
+    if r is .Union { name } {
+        return "u_dec_${name}($value_expr)"
+    }
+    if r is .Ref { name } {
+        return "u_dec_${name}($value_expr)"
+    }
+    // Array
+    ctr += 1
+    let helper_name: str = "u_dec_arr_$ctr"
+    if r is .Array { elem, .. } {
+        sg_emit_array_decoder_helper(mut helpers, helper_name.clone(), elem, mut ctr)
+    }
+    "${helper_name}($value_expr)"
+}
+
+priv fn sg_emit_object_decoder(
+    mut out: Code,
+    fn_name: str,
+    type_name: str,
+    fields: Vec<StructField>,
+    mut helpers: Code,
+) {
+    out.line("priv fn $fn_name(v: std.json.Value) -> Option<$type_name> {")
+    out.indent += 1
+    out.line("if !(v is .Object) { return .None }")
+    out.line("let out: $type_name = $type_name {}")
+    let mut_ctr: u64 = 0
+    for i in 0..fields.len() {
+        let f: StructField = fields[i].clone()
+        mut_ctr += 1
+        let fid: u64 = mut_ctr
+        let bt: str = sg_ref_blood_type(f.ty.clone())
+        out.line("if u_get(v.clone(), ${str_literal(f.name.clone())}) is .Some(u_fv_$fid) {")
+        out.indent += 1
+        let expr: str = sg_decode_expr(f.ty.clone(), "u_fv_$fid.clone()", mut helpers, mut mut_ctr)
+        out.line("let u_de_$fid: Option<$bt> = $expr")
+        out.line("match move u_de_$fid {")
+        out.indent += 1
+        out.line(".Some(x) => out.${f.ident} = .Some(x)")
+        out.line(".None => ()")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+    }
+    out.line(".Some(out)")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn sg_emit_enum_decoder(mut out: Code, td: StructTypeDef) {
+    out.line("priv fn u_dec_${td.name}(v: std.json.Value) -> Option<${td.name}> {")
+    out.indent += 1
+    if td.scalar is .String {
+        out.line("match v {")
+        out.indent += 1
+        out.line(".Str { value: s } => ${td.name}.from_wire(s.clone())")
+        out.line("_ => .None")
+        out.indent -= 1
+        out.line("}")
+    } else if td.scalar is .Bool {
+        out.line("match v {")
+        out.indent += 1
+        out.line(".Bool { value: b } => ${td.name}.from_wire(b)")
+        out.line("_ => .None")
+        out.indent -= 1
+        out.line("}")
+    } else if td.scalar is .Int {
+        out.line("match v {")
+        out.indent += 1
+        out.line(".Number { .. } => match u_dec_int(v.clone()) {")
+        out.indent += 1
+        out.line(".Some(x) => ${td.name}.from_wire(x)")
+        out.line(".None => .None")
+        out.indent -= 1
+        out.line("}")
+        out.line("_ => .None")
+        out.indent -= 1
+        out.line("}")
+    } else {
+        out.line("match v {")
+        out.indent += 1
+        out.line(".Number { .. } => match u_dec_f64(v.clone()) {")
+        out.indent += 1
+        out.line(".Some(n) => ${td.name}.from_wire(n)")
+        out.line(".None => .None")
+        out.indent -= 1
+        out.line("}")
+        out.line("_ => .None")
+        out.indent -= 1
+        out.line("}")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn sg_emit_union_decoder(mut out: Code, td: StructTypeDef, mut helpers: Code) {
+    out.line("priv fn u_dec_${td.name}(v: std.json.Value) -> Option<${td.name}> {")
+    out.indent += 1
+    out.line("if !(v is .Object) { return .None }")
+    out.line("let u_ds: str = \"\"")
+    out.line("if u_get(v.clone(), ${str_literal(td.discriminator.clone())}) is .Some(u_dv) {")
+    out.indent += 1
+    out.line("if u_dv is .Str { value: s } {")
+    out.indent += 1
+    out.line("u_ds = s.clone()")
+    out.indent -= 1
+    out.line("} else { return .None }")
+    out.indent -= 1
+    out.line("} else { return .None }")
+    let mut_ctr: u64 = 0
+    for bi in 0..td.branches.len() {
+        let br: UnionBranchDef = td.branches[bi].clone()
+        let kw: str = if bi == 0 { "if" } else { "} else if" }
+        out.line("$kw u_ds == ${str_literal(br.wire.clone())} {")
+        out.indent += 1
+        let non_disc: Vec<StructField> = []
+        for fi in 0..br.fields.len() {
+            if br.fields[fi].name != td.discriminator {
+                non_disc.push(br.fields[fi].clone())
+            }
+        }
+        if non_disc.len() == 0 {
+            out.line("return .Some(${td.name}.${br.variant})")
+        } else {
+            let local_names: Vec<str> = []
+            for fi in 0..non_disc.len() {
+                let f: StructField = non_disc[fi].clone()
+                mut_ctr += 1
+                let fid: u64 = mut_ctr
+                let bt: str = sg_ref_blood_type(f.ty.clone())
+                let expr: str = sg_decode_expr(f.ty.clone(), "u_fv_$fid.clone()", mut helpers, mut mut_ctr)
+                out.line("let u_vf_$fid: Option<$bt> = if u_get(v.clone(), ${str_literal(f.name.clone())}) is .Some(u_fv_$fid) {")
+                out.indent += 1
+                out.line("$expr")
+                out.indent -= 1
+                out.line("} else {")
+                out.indent += 1
+                out.line(".None")
+                out.indent -= 1
+                out.line("}")
+                local_names.push("u_vf_$fid")
+            }
+            // Construct variant with field idents mapped to local names.
+            let b = std.text.Builder.new()
+            b.push_str("return .Some(")
+            b.push_str(td.name)
+            b.push_str(".")
+            b.push_str(br.variant)
+            b.push_str(" { ")
+            for fi in 0..non_disc.len() {
+                if fi > 0 {
+                    b.push_str(", ")
+                }
+                b.push_str(non_disc[fi].ident)
+                b.push_str(": ")
+                b.push_str(local_names[fi])
+            }
+            b.push_str(" })")
+            out.line(b.finish())
+        }
+        out.indent -= 1
+    }
+    if td.branches.len() == 0 {
+        out.line(".None")
+    } else {
+        out.line("} else { return .None }")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+/// sg_emit_structural_functions emits raw validators, decoders, and the
+/// profile's public validate/decode entrypoints.
+pub fn sg_emit_structural_functions(
+    mut out: Code,
+    spec: StructSpec,
+    fields_name: str,
+    snake_schema: str,
+) {
+    let mut_helpers: Code = Code.new()
+    // Raw validators for named types.
+    for i in 0..spec.types.len() {
+        let td: StructTypeDef = spec.types[i].clone()
+        if td.alias_ref.len() > 0 {
+            continue
+        }
+        if td.kind is .Enum {
+            sg_emit_enum_validator(mut out, td)
+        }
+    }
+    for i in 0..spec.types.len() {
+        let td: StructTypeDef = spec.types[i].clone()
+        if td.alias_ref.len() > 0 {
+            continue
+        }
+        if td.kind is .Object {
+            sg_emit_object_validator(mut out, "u_sv_${td.name}", td.fields.clone())
+        }
+    }
+    for i in 0..spec.types.len() {
+        let td: StructTypeDef = spec.types[i].clone()
+        if td.alias_ref.len() > 0 {
+            continue
+        }
+        if td.kind is .Union {
+            sg_emit_union_validator(mut out, td)
+        }
+    }
+    sg_emit_object_validator(mut out, "u_sv_root", spec.root.clone())
+
+    // Decoders.
+    for i in 0..spec.types.len() {
+        let td: StructTypeDef = spec.types[i].clone()
+        if td.alias_ref.len() > 0 {
+            continue
+        }
+        if td.kind is .Enum {
+            sg_emit_enum_decoder(mut out, td)
+        }
+    }
+    for i in 0..spec.types.len() {
+        let td: StructTypeDef = spec.types[i].clone()
+        if td.alias_ref.len() > 0 {
+            continue
+        }
+        if td.kind is .Object {
+            sg_emit_object_decoder(mut out, "u_dec_${td.name}", td.name.clone(), td.fields.clone(), mut mut_helpers)
+        }
+    }
+    for i in 0..spec.types.len() {
+        let td: StructTypeDef = spec.types[i].clone()
+        if td.alias_ref.len() > 0 {
+            continue
+        }
+        if td.kind is .Union {
+            sg_emit_union_decoder(mut out, td, mut mut_helpers)
+        }
+    }
+    sg_emit_object_decoder(mut out, "u_dec_${fields_name}", fields_name.clone(), spec.root.clone(), mut mut_helpers)
+
+    // Array helper functions.
+    sg_code_append(mut out, mut_helpers)
+
+    // Public entrypoints.
+    out.line("pub fn validate_${snake_schema}_json(raw_json: str) -> Vec<StructuralIssue> {")
+    out.indent += 1
+    out.line("let parsed: std.json.Value = try {")
+    out.indent += 1
+    out.line("std.json.Value.parse(raw_json)?")
+    out.indent -= 1
+    out.line("} catch {")
+    out.indent += 1
+    out.line("std.json.Bad { .. } => {")
+    out.indent += 1
+    out.line("return [StructuralIssue { source: \"json-schema\", code: \"invalidJson\", path: \"\" }]")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("let issues: Vec<StructuralIssue> = []")
+    out.line("u_sv_root(parsed, \"\", mut issues)")
+    out.line("u_sort_issues(issues)")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("pub fn decode_${snake_schema}(raw_json: str) -> ${fields_name} fails { Error } {")
+    out.indent += 1
+    out.line("let parsed: std.json.Value = try {")
+    out.indent += 1
+    out.line("std.json.Value.parse(raw_json)?")
+    out.indent -= 1
+    out.line("} catch {")
+    out.indent += 1
+    out.line("std.json.Bad { .. } => fail Error { message: \"invalid JSON\" }")
+    out.indent -= 1
+    out.line("}")
+    out.line("let issues: Vec<StructuralIssue> = []")
+    out.line("u_sv_root(parsed.clone(), \"\", mut issues)")
+    out.line("let sorted: Vec<StructuralIssue> = u_sort_issues(issues)")
+    out.line("if sorted.len() > 0 {")
+    out.indent += 1
+    out.line("fail Error { message: \"structural validation failed with $${sorted.len()} issue(s)\" }")
+    out.indent -= 1
+    out.line("}")
+    out.line("match u_dec_${fields_name}(parsed) {")
+    out.indent += 1
+    out.line(".Some(out) => out")
+    out.line(".None => fail Error { message: \"structural decode failed\" }")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}

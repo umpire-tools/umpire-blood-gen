@@ -1,0 +1,711 @@
+namespace umpire_gen
+
+priv fn sg_sort_strings(values: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = values.clone()
+    let n: u64 = out.len()
+    for i in 1..n {
+        let j: u64 = i
+        while j > 0 {
+            let prev: u64 = j - 1
+            if std.text.cmp(out[prev].clone(), out[j].clone()) is .Greater {
+                let a: str = out[prev].clone()
+                let b: str = out[j].clone()
+                out[prev] = b
+                out[j] = a
+                j = prev
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn sg_unique_sorted(values: Vec<str>) -> Vec<str> {
+    let sorted: Vec<str> = sg_sort_strings(values)
+    let out: Vec<str> = []
+    for i in 0..sorted.len() {
+        if out.len() == 0 || out[out.len() - 1] != sorted[i] {
+            out.push(sorted[i].clone())
+        }
+    }
+    out
+}
+
+priv fn sg_lit_from_value(v: std.json.Value) -> Lit {
+    match v {
+        .Null => .Null
+        .Bool { value: b } => .Bool { value: b }
+        .Number { .. } => .Num { value: v.as_f64() ?? 0.0 }
+        .Str { value: s } => .Str { value: s.clone() }
+        _ => .Null
+    }
+}
+
+priv fn sg_scalar_from_type(t: str) -> Option<ScalarKind> {
+    if t == "string" {
+        return .Some(.String)
+    }
+    if t == "boolean" {
+        return .Some(.Bool)
+    }
+    if t == "integer" {
+        return .Some(.Int)
+    }
+    if t == "number" {
+        return .Some(.Number)
+    }
+    .None
+}
+
+priv fn sg_node_type(node: std.json.Value) -> str {
+    if ju_obj_get(node, "type") is .Some(tv) {
+        if tv is .Str { value: s } {
+            return s.clone()
+        }
+    }
+    ""
+}
+
+priv fn sg_required_list(node: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if ju_obj_get(node, "required") is .Some(rv) {
+        if rv is .List { items } {
+            for i in 0..items.len() {
+                if items[i] is .Str { value: s } {
+                    out.push(s.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn sg_opt_u64(node: std.json.Value, key: str) -> Option<u64> {
+    if ju_obj_get(node, key.clone()) is .Some(v) {
+        if ju_number_f64(v.clone()) is .Some(n) {
+            if std.f64.is_finite(n) && n >= 0.0 && n == std.f64.floor(n) {
+                return .Some(n.to_u64())
+            }
+        }
+    }
+    .None
+}
+
+priv fn sg_opt_f64(node: std.json.Value, key: str) -> Option<f64> {
+    if ju_obj_get(node, key) is .Some(v) {
+        return ju_number_f64(v)
+    }
+    .None
+}
+
+priv fn sg_constraints(node: std.json.Value) -> StructConstraints {
+    let c: StructConstraints = StructConstraints {}
+    if sg_opt_u64(node.clone(), "minLength") is .Some(n) {
+        c.min_length = .Some(n)
+    }
+    if sg_opt_u64(node.clone(), "maxLength") is .Some(n) {
+        c.max_length = .Some(n)
+    }
+    if sg_opt_u64(node.clone(), "minItems") is .Some(n) {
+        c.min_items = .Some(n)
+    }
+    if sg_opt_u64(node.clone(), "maxItems") is .Some(n) {
+        c.max_items = .Some(n)
+    }
+    if sg_opt_f64(node.clone(), "minimum") is .Some(n) {
+        c.minimum = .Some(n)
+    }
+    if sg_opt_f64(node.clone(), "maximum") is .Some(n) {
+        c.maximum = .Some(n)
+    }
+    if sg_opt_f64(node.clone(), "exclusiveMinimum") is .Some(n) {
+        c.exclusive_minimum = .Some(n)
+    }
+    if sg_opt_f64(node.clone(), "exclusiveMaximum") is .Some(n) {
+        c.exclusive_maximum = .Some(n)
+    }
+    if ju_obj_get(node, "const") is .Some(cv) {
+        c.has_const = true
+        c.const_lit = sg_lit_from_value(cv)
+    }
+    c
+}
+
+priv fn sg_find_type_index(types: Vec<StructTypeDef>, name: str) -> Option<u64> {
+    for i in 0..types.len() {
+        if types[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn sg_register_type(mut types: Vec<StructTypeDef>, td: StructTypeDef) -> u64 fails { Error } {
+    for i in 0..types.len() {
+        if types[i].name == td.name {
+            fail Error { message: "duplicate structural type name \"${td.name}\"" }
+        }
+    }
+    types.push(td.clone())
+    types.len() - 1
+}
+
+priv fn sg_lookup_type(types: Vec<StructTypeDef>, name: str) -> Option<StructTypeDef> {
+    for i in 0..types.len() {
+        if types[i].name == name {
+            return .Some(types[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn sg_def_name(defs: Vec<(str, str)>, wire: str) -> Option<str> {
+    for i in 0..defs.len() {
+        if defs[i].0 == wire {
+            return .Some(defs[i].1.clone())
+        }
+    }
+    .None
+}
+
+priv fn sg_ref_only_wire(node: std.json.Value) -> Option<str> {
+    if node is .Object { keys, values } {
+        if keys.len() == 1 && keys[0] == "$$ref" {
+            if values[0] is .Str { value: r } {
+                return ju_ref_wire(r.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn sg_has_string_const(node: std.json.Value) -> bool {
+    if ju_obj_get(node, "const") is .Some(cv) {
+        return cv is .Str { .. }
+    }
+    false
+}
+
+priv fn sg_disc_const(props: std.json.Value, disc: str) -> Option<str> {
+    if ju_obj_get(props, disc) is .Some(pv) {
+        if ju_obj_get(pv, "const") is .Some(cv) {
+            if cv is .Str { value: s } {
+                return .Some(s.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn sg_enum_variant_name(lit: Lit, idx: u64) -> str {
+    match lit {
+        .Str { value: s } => safe_type(to_pascal(s)),
+        .Bool { value: b } => if b { "True" } else { "False" },
+        _ => "Value${idx + 1}",
+    }
+}
+
+priv fn sg_resolve_enum(
+    node: std.json.Value,
+    hint: str,
+    scalar: ScalarKind,
+    is_def: bool,
+    mut types: Vec<StructTypeDef>,
+) -> str fails { Error } {
+    let name: str = if is_def { hint.clone() } else { "${hint}Value" }
+    let values: Vec<EnumVariant> = []
+    let enum_val: std.json.Value = ju_obj_get(node.clone(), "enum") ?? .Null
+    if !(enum_val is .List) {
+        fail Error { message: "enum is not an array for \"$name\"" }
+    }
+    if enum_val is .List { items } {
+        for i in 0..items.len() {
+            let lit: Lit = sg_lit_from_value(items[i].clone())
+            let vname: str = sg_enum_variant_name(lit.clone(), i)
+            values.push(EnumVariant { name: vname, wire: lit })
+        }
+    }
+    let constraints: StructConstraints = sg_constraints(node)
+    sg_register_type(mut types, StructTypeDef {
+        name: name.clone(),
+        kind: .Enum,
+        values: values,
+        scalar: scalar,
+        constraints: constraints,
+    })?
+    name
+}
+
+priv fn sg_resolve_object_fields(
+    node: std.json.Value,
+    name: str,
+    json_name: str,
+    defs: Vec<(str, str)>,
+    mut types: Vec<StructTypeDef>,
+) -> Vec<StructField> fails { Error } {
+    let _ = json_name
+    let props_val: std.json.Value = ju_obj_get(node.clone(), "properties") ?? .Null
+    if !(props_val is .Object) {
+        fail Error { message: "object \"$name\" has no properties object" }
+    }
+    let keys: Vec<str> = ju_sorted_keys(props_val.clone())
+    let required: Vec<str> = sg_required_list(node)
+    let used: Vec<str> = []
+    let fields: Vec<StructField> = []
+    for i in 0..keys.len() {
+        let wire: str = keys[i].clone()
+        let prop_val: std.json.Value = ju_obj_get(props_val, wire) ?? .Null
+        let hint: str = "${name}${safe_type(to_pascal(wire.clone()))}"
+        let ty: StructTypeRef = sg_resolve(prop_val, hint, wire, false, defs, mut types)?
+        let ident: str = unique_snake(wire.clone(), used.clone())
+        used.push(ident.clone())
+        fields.push(StructField {
+            name: wire.clone(),
+            ident: ident,
+            required: required.contains(wire),
+            ty: ty,
+        })
+    }
+    sg_register_type(mut types, StructTypeDef {
+        name: name.clone(),
+        kind: .Object,
+        fields: fields.clone(),
+    })?
+    fields
+}
+
+priv fn sg_resolve_union(
+    node: std.json.Value,
+    hint: str,
+    defs: Vec<(str, str)>,
+    mut types: Vec<StructTypeDef>,
+) -> StructTypeRef fails { Error } {
+    let oneof_val: std.json.Value = ju_obj_get(node, "oneOf") ?? .Null
+    if !(oneof_val is .List) {
+        fail Error { message: "oneOf union \"$hint\" is not an array" }
+    }
+    let branches_json: Vec<std.json.Value> = []
+    if oneof_val is .List { items } {
+        for i in 0..items.len() {
+            branches_json.push(items[i].clone())
+        }
+    }
+    let kind_name: str = "${hint}Kind"
+    let discriminator: str = ""
+    let branch_wires: Vec<str> = []
+    let branch_defs: Vec<UnionBranchDef> = []
+    for bi in 0..branches_json.len() {
+        let br: std.json.Value = branches_json[bi].clone()
+        let props: std.json.Value = ju_obj_get(br.clone(), "properties") ?? .Null
+        if !(props is .Object) {
+            fail Error { message: "oneOf union \"$hint\" branch has no properties object" }
+        }
+        let req: Vec<str> = sg_required_list(br.clone())
+        let props_keys: Vec<str> = ju_sorted_keys(props.clone())
+        let branch_disc: str = ""
+        for ki in 0..props_keys.len() {
+            let k: str = props_keys[ki].clone()
+            if req.contains(k) && sg_has_string_const(ju_obj_get(props, k) ?? .Null) {
+                branch_disc = k.clone()
+                break
+            }
+        }
+        if discriminator.len() == 0 {
+            discriminator = branch_disc.clone()
+        }
+        if branch_disc.len() == 0 || branch_disc != discriminator {
+            fail Error { message: "oneOf union \"$hint\" has no shared required string discriminator" }
+        }
+        let wire: str = match sg_disc_const(props.clone(), discriminator.clone()) {
+            .Some(w) => w,
+            .None => fail Error { message: "oneOf union \"$hint\" branch lacks discriminator const" },
+        }
+        branch_wires.push(wire.clone())
+        let owner: str = "${hint}${safe_type(to_pascal(wire.clone()))}"
+        let used: Vec<str> = []
+        let br_fields: Vec<StructField> = []
+        for ki in 0..props_keys.len() {
+            let k: str = props_keys[ki].clone()
+            let prop_val: std.json.Value = ju_obj_get(props, k) ?? .Null
+            let ty: StructTypeRef = if k == discriminator {
+                .Enum { name: kind_name.clone(), scalar: .String, constraints: StructConstraints {} }
+            } else {
+                let fhint: str = "${owner}${safe_type(to_pascal(k.clone()))}"
+                sg_resolve(prop_val, fhint, k, false, defs, mut types)?
+            }
+            let ident: str = unique_snake(k.clone(), used.clone())
+            used.push(ident.clone())
+            br_fields.push(StructField {
+                name: k.clone(),
+                ident: ident,
+                required: req.contains(k),
+                ty: ty,
+            })
+        }
+        let br_req: Vec<str> = []
+        for ri in 0..req.len() {
+            if req[ri] != discriminator {
+                br_req.push(req[ri].clone())
+            }
+        }
+        branch_defs.push(UnionBranchDef {
+            wire: wire.clone(),
+            variant: safe_type(to_pascal(wire.clone())),
+            fields: br_fields,
+            required: br_req,
+        })
+    }
+    if discriminator.len() == 0 {
+        fail Error { message: "oneOf union \"$hint\" has no discriminator" }
+    }
+    let wires: Vec<str> = sg_unique_sorted(branch_wires)
+    let enum_vals: Vec<EnumVariant> = []
+    for i in 0..wires.len() {
+        enum_vals.push(EnumVariant {
+            name: safe_type(to_pascal(wires[i].clone())),
+            wire: Lit.Str { value: wires[i].clone() },
+        })
+    }
+    sg_register_type(mut types, StructTypeDef {
+        name: kind_name,
+        kind: .Enum,
+        values: enum_vals,
+        scalar: .String,
+    })?
+    sg_register_type(mut types, StructTypeDef {
+        name: hint.clone(),
+        kind: .Union,
+        discriminator: discriminator,
+        branches: branch_defs,
+    })?
+    .Union { name: hint.clone() }
+}
+
+priv fn sg_resolve(
+    node: std.json.Value,
+    hint: str,
+    json_name: str,
+    is_def: bool,
+    defs: Vec<(str, str)>,
+    mut types: Vec<StructTypeDef>,
+) -> StructTypeRef fails { Error } {
+    let ref_val: std.json.Value = ju_obj_get(node.clone(), "$$ref") ?? .Null
+    if !(ref_val is .Null) {
+        if ref_val is .Str { value: r } {
+            if ju_ref_wire(r.clone()) is .Some(wire) {
+                if sg_def_name(defs, wire) is .Some(name) {
+                    return .Ref { name: name }
+                }
+            }
+        }
+        fail Error { message: "unsupported $$ref in structural schema" }
+    }
+    let has_type: bool = ju_obj_get(node.clone(), "type") is .Some(_)
+    let has_const: bool = ju_obj_get(node.clone(), "const") is .Some(_)
+    if has_const && !has_type {
+        let cv: std.json.Value = ju_obj_get(node, "const") ?? .Null
+        let scalar: ScalarKind = match cv {
+            .Bool { .. } => .Bool,
+            .Number { .. } => if ju_is_integral_number(cv.clone()) { .Int } else { .Number },
+            .Str { .. } => .String,
+            _ => .String,
+        }
+        return .Scalar { scalar: scalar, constraints: sg_constraints(node) }
+    }
+    if ju_obj_get(node.clone(), "oneOf") is .Some(_) {
+        return sg_resolve_union(node, hint, defs, mut types)?
+    }
+    let t: str = sg_node_type(node.clone())
+    if t.len() > 0 {
+        if sg_scalar_from_type(t.clone()) is .Some(scalar) {
+            if ju_obj_get(node.clone(), "enum") is .Some(_) {
+                let name: str = sg_resolve_enum(node.clone(), hint.clone(), scalar, is_def, mut types)?
+                return .Enum { name: name, scalar: scalar, constraints: sg_constraints(node) }
+            }
+            return .Scalar { scalar: scalar, constraints: sg_constraints(node) }
+        }
+        if t == "array" {
+            let items_val: std.json.Value = ju_obj_get(node.clone(), "items") ?? .Null
+            let elem: StructTypeRef = sg_resolve(items_val, "${hint}Item", "${json_name}Item", false, defs, mut types)?
+            return .Array { elem: elem.clone(), constraints: sg_constraints(node) }
+        }
+        if t == "object" {
+            let _fields: Vec<StructField> = sg_resolve_object_fields(node, hint.clone(), json_name, defs, mut types)?
+            return .Object { name: hint.clone() }
+        }
+        fail Error { message: "unsupported schema type \"$t\" at \"$hint\"" }
+    }
+    if ju_obj_get(node.clone(), "properties") is .Some(_) {
+        let _fields: Vec<StructField> = sg_resolve_object_fields(node, hint.clone(), json_name, defs, mut types)?
+        return .Object { name: hint.clone() }
+    }
+    fail Error { message: "unsupported schema shape at \"$hint\"" }
+}
+
+priv fn sg_follow_alias(types: Vec<StructTypeDef>, name: str, seen: Vec<str>) -> StructTypeDef fails { Error } {
+    if seen.contains(name.clone()) {
+        fail Error { message: "cyclic $$defs alias at \"$name\"" }
+    }
+    if sg_lookup_type(types.clone(), name.clone()) is .Some(td) {
+        if td.alias_ref.len() > 0 {
+            let mut_seen: Vec<str> = seen.clone()
+            mut_seen.push(name.clone())
+            return sg_follow_alias(types, td.alias_ref.clone(), mut_seen)?
+        }
+        return td
+    }
+    fail Error { message: "missing structural type \"$name\"" }
+}
+
+priv fn sg_finalize_ref(r: StructTypeRef, types: Vec<StructTypeDef>) -> StructTypeRef fails { Error } {
+    match r.clone() {
+        .Ref { name } => {
+            let td: StructTypeDef = sg_follow_alias(types.clone(), name.clone(), [])?
+            match td.kind {
+                .Scalar => .Scalar { scalar: td.scalar, constraints: td.constraints.clone() },
+                .Enum => .Enum { name: td.name.clone(), scalar: td.scalar, constraints: td.constraints.clone() },
+                .Object => .Object { name: td.name.clone() },
+                .Union => .Union { name: td.name.clone() },
+                .Array => {
+                    if td.elem is .Some(elem) {
+                        .Array { elem: sg_finalize_ref(elem.clone(), types)?, constraints: td.constraints.clone() }
+                    } else {
+                        fail Error { message: "array definition \"${td.name}\" has no items" }
+                    }
+                }
+            }
+        }
+        .Array { elem, constraints } => .Array { elem: sg_finalize_ref(elem.clone(), types)?, constraints: constraints.clone() },
+        .Scalar { scalar, constraints } => .Scalar { scalar: scalar, constraints: constraints.clone() },
+        .Object { name } => .Object { name: name.clone() },
+        .Enum { name, scalar, constraints } => .Enum { name: name.clone(), scalar: scalar, constraints: constraints.clone() },
+        .Union { name } => .Union { name: name.clone() },
+    }
+}
+
+priv fn sg_finalize_field(f: StructField, types: Vec<StructTypeDef>) -> StructField fails { Error } {
+    StructField {
+        name: f.name.clone(),
+        ident: f.ident.clone(),
+        required: f.required,
+        ty: sg_finalize_ref(f.ty.clone(), types)?,
+    }
+}
+
+priv fn sg_finalize_fields(fields: Vec<StructField>, types: Vec<StructTypeDef>) -> Vec<StructField> fails { Error } {
+    let out: Vec<StructField> = []
+    for i in 0..fields.len() {
+        out.push(sg_finalize_field(fields[i], types)?)
+    }
+    out
+}
+
+priv fn sg_finalize_types(mut types: Vec<StructTypeDef>) -> Vec<StructTypeDef> fails { Error } {
+    let snapshot: Vec<StructTypeDef> = types.clone()
+    for i in 0..types.len() {
+        let td: StructTypeDef = types[i].clone()
+        if td.alias_ref.len() > 0 {
+            continue
+        }
+        let next: StructTypeDef = td.clone()
+        if next.fields.len() > 0 {
+            next.fields = sg_finalize_fields(td.fields, snapshot)?
+        }
+        if next.branches.len() > 0 {
+            let branches: Vec<UnionBranchDef> = []
+            for bi in 0..td.branches.len() {
+                let br: UnionBranchDef = td.branches[bi].clone()
+                let fields: Vec<StructField> = sg_finalize_fields(br.fields, snapshot)?
+                branches.push(UnionBranchDef {
+                    wire: br.wire,
+                    variant: br.variant,
+                    fields: fields,
+                    required: br.required,
+                })
+            }
+            next.branches = branches
+        }
+        if td.elem is .Some(elem) {
+            next.elem = .Some(sg_finalize_ref(elem, snapshot)?)
+        }
+        types[i] = next
+    }
+    types.clone()
+}
+
+/// sg_build maps a validated JSON Schema 2020-12 valueSchema into a struct IR.
+pub fn sg_build(value_schema: std.json.Value, schema_name: str) -> StructSpec fails { Error } {
+    let root_type: str = if schema_name.len() > 0 { schema_name.clone() } else { "Schema" }
+    let def_names: Vec<(str, str)> = []
+    let def_raws: Vec<(str, std.json.Value)> = []
+    if ju_obj_get(value_schema.clone(), "$$defs") is .Some(defs_val) {
+        if defs_val is .Object { .. } {
+            let wires: Vec<str> = ju_sorted_keys(defs_val.clone())
+            for i in 0..wires.len() {
+                let wire: str = wires[i].clone()
+                let name: str = "${root_type}${safe_type(to_pascal(wire.clone()))}"
+                def_names.push((wire.clone(), name))
+                def_raws.push((wire.clone(), ju_obj_get(defs_val, wire) ?? .Null))
+            }
+        }
+    }
+    let types: Vec<StructTypeDef> = []
+    for di in 0..def_names.len() {
+        let name: str = def_names[di].1.clone()
+        let raw: std.json.Value = def_raws[di].1.clone()
+        if sg_ref_only_wire(raw.clone()) is .Some(target_wire) {
+            if sg_def_name(def_names.clone(), target_wire) is .Some(target_name) {
+                sg_register_type(mut types, StructTypeDef {
+                    name: name.clone(),
+                    kind: .Object,
+                    alias_ref: target_name,
+                })?
+                continue
+            }
+            fail Error { message: "$$defs alias \"$name\" has missing target" }
+        }
+        let ft: StructTypeRef = sg_resolve(raw, name.clone(), "", true, def_names.clone(), mut types)?
+        if sg_find_type_index(types.clone(), name.clone()) is .None {
+            match ft {
+                .Scalar { scalar, constraints } => {
+                    sg_register_type(mut types, StructTypeDef {
+                        name: name.clone(),
+                        kind: .Scalar,
+                        scalar: scalar,
+                        constraints: constraints,
+                    })?
+                }
+                .Array { elem, constraints } => {
+                    sg_register_type(mut types, StructTypeDef {
+                        name: name.clone(),
+                        kind: .Array,
+                        elem: .Some(elem),
+                        constraints: constraints,
+                    })?
+                }
+                _ => fail Error { message: "definition \"$name\" produced no type definition" },
+            }
+        }
+    }
+    let root_fields_raw: Vec<StructField> = sg_resolve_object_fields(
+        value_schema,
+        root_type.clone(),
+        "",
+        def_names.clone(),
+        mut types,
+    )?
+    let finalized_types: Vec<StructTypeDef> = sg_finalize_types(mut types)?
+    let root_fields: Vec<StructField> = sg_finalize_fields(root_fields_raw, finalized_types.clone())?
+    let out_types: Vec<StructTypeDef> = []
+    for i in 0..finalized_types.len() {
+        if finalized_types[i].name != root_type {
+            out_types.push(finalized_types[i].clone())
+        }
+    }
+    StructSpec { root_name: root_type, root: root_fields, types: out_types }
+}
+
+
+/// ScalarKind is the primitive wire type of a structural scalar or enum.
+@derive(Eq, Copy)
+pub enum ScalarKind {
+    String
+    Bool
+    Int
+    Number
+}
+
+/// StructKind classifies a structural TypeDef node.
+@derive(Eq, Copy)
+pub enum StructKind {
+    Scalar
+    Object
+    Enum
+    Union
+    Array
+}
+
+/// StructConstraints carries the supported JSON Schema validation keywords.
+pub struct StructConstraints {
+    pub min_length: Option<u64> = .None
+    pub max_length: Option<u64> = .None
+    pub minimum: Option<f64> = .None
+    pub maximum: Option<f64> = .None
+    pub exclusive_minimum: Option<f64> = .None
+    pub exclusive_maximum: Option<f64> = .None
+    pub min_items: Option<u64> = .None
+    pub max_items: Option<u64> = .None
+    pub has_const: bool = false
+    pub const_lit: Lit = Lit.Null
+}
+
+/// StructTypeRef is the resolved structural type of a field or array element.
+pub enum StructTypeRef {
+    Scalar { scalar: ScalarKind, constraints: StructConstraints }
+    Object { name: str }
+    Enum { name: str, scalar: ScalarKind, constraints: StructConstraints }
+    Union { name: str }
+    Array { elem: StructTypeRef, constraints: StructConstraints }
+    Ref { name: str }
+}
+
+/// StructField is one declared property of an object, union branch, or root.
+pub struct StructField {
+    pub name: str = ""
+    pub ident: str = ""
+    pub required: bool = false
+    pub ty: StructTypeRef = .Scalar { scalar: .String, constraints: StructConstraints {} }
+}
+
+/// EnumVariant is one allowed wire value of an enum type.
+pub struct EnumVariant {
+    pub name: str = ""
+    pub wire: Lit = Lit.Null
+}
+
+/// UnionBranchDef is one discriminated branch of a tagged union.
+pub struct UnionBranchDef {
+    pub wire: str = ""
+    pub variant: str = ""
+    pub fields: Vec<StructField> = []
+    pub required: Vec<str> = []
+}
+
+/// StructTypeDef is a named structural type (enum, object, union, or alias).
+pub struct StructTypeDef {
+    pub name: str = ""
+    pub kind: StructKind = .Object
+    pub fields: Vec<StructField> = []
+    pub values: Vec<EnumVariant> = []
+    pub scalar: ScalarKind = .String
+    pub discriminator: str = ""
+    pub branches: Vec<UnionBranchDef> = []
+    pub elem: Option<StructTypeRef> = .None
+    pub constraints: StructConstraints = StructConstraints {}
+    pub alias_ref: str = ""
+}
+
+/// StructSpec is the complete structural IR for one valueSchema.
+pub struct StructSpec {
+    pub root_name: str = ""
+    pub root: Vec<StructField> = []
+    pub types: Vec<StructTypeDef> = []
+}
+
+pub fn StructSpec.lookup(s: StructSpec, name: str) -> Option<StructTypeDef> {
+    for i in 0..s.types.len() {
+        if s.types[i].name == name {
+            return .Some(s.types[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn StructTypeRef.scalar_kind_of(r: StructTypeRef) -> ScalarKind {
+    match r {
+        .Scalar { scalar, .. } => scalar
+        .Enum { scalar, .. } => scalar
+        _ => .String
+    }
+}

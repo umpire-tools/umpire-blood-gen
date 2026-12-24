@@ -67,6 +67,41 @@ priv fn emit_eq_expr(fi: FieldInfo, lit: Lit, has_lit: bool, mut needs: Needs) -
         }
         return "false"
     }
+    if fi.ftype.storage is .Int {
+        if has_lit && lit is .Num { value: n } {
+            return "(match $fref { .Some(u_n) => u_n.to_f64() == ${number_literal(n)}, .None => false })"
+        }
+        if has_lit && lit_is_null(lit) {
+            return "($fref is .None)"
+        }
+        return "false"
+    }
+    if fi.ftype.storage is .Enum { name, scalar } {
+        let _ = name
+        if has_lit && lit_is_null(lit) {
+            return "($fref is .None)"
+        }
+        if scalar is .String {
+            if has_lit && lit is .Str { value: s } {
+                return "(match $fref { .Some(u_e) => u_e.to_wire() == ${str_literal(s)}, .None => false })"
+            }
+            return "false"
+        }
+        if scalar is .Number {
+            if has_lit && lit is .Num { value: n } {
+                return "(match $fref { .Some(u_e) => u_e.to_wire().to_f64() == ${number_literal(n)}, .None => false })"
+            }
+            return "false"
+        }
+        if scalar is .Bool {
+            if has_lit && lit is .Bool { value: b } {
+                let btxt: str = if b { "true" } else { "false" }
+                return "(match $fref { .Some(u_e) => u_e.to_wire() == $btxt, .None => false })"
+            }
+            return "false"
+        }
+        return "false"
+    }
     if has_lit && lit_is_null(lit) {
         return "($fref is .None)"
     }
@@ -89,6 +124,12 @@ priv fn emit_cmp_expr(fi: FieldInfo, op: str, lit: Lit) -> str {
         if fi.ftype.storage is .F64 {
             return "(match $fref { .Some(u_n) => u_n $sym $num, .None => false })"
         }
+        if fi.ftype.storage is .Int {
+            return "(match $fref { .Some(u_n) => u_n.to_f64() $sym $num, .None => false })"
+        }
+        if fi.ftype.storage is .Enum { scalar: .Number, .. } {
+            return "(match $fref { .Some(u_e) => u_e.to_wire().to_f64() $sym $num, .None => false })"
+        }
         if fi.ftype.storage is .Value {
             return "(match $fref { .Some(u_v) => match u_v.as_f64() { .Some(u_n) => u_n $sym $num, .None => false }, .None => false })"
         }
@@ -107,7 +148,20 @@ priv fn emit_truthy_expr(fi: FieldInfo, mut needs: Needs) -> str {
     if fi.ftype.storage is .Bool {
         return "(match $fref { .Some(u_b) => u_b, .None => false })"
     }
-    if fi.ftype.storage is .VecStr || fi.ftype.storage is .VecF64 || fi.ftype.storage is .VecValue {
+    if fi.ftype.storage is .Int {
+        return "(match $fref { .Some(u_n) => u_n != 0, .None => false })"
+    }
+    if fi.ftype.storage is .Enum { name, scalar } {
+        let _ = name
+        if scalar is .String {
+            return "(match $fref { .Some(u_e) => u_e.to_wire().len() > 0, .None => false })"
+        }
+        if scalar is .Number {
+            return "(match $fref { .Some(u_e) => { let u_n = u_e.to_wire().to_f64(); u_n != 0.0 && !std.f64.is_nan(u_n) }, .None => false })"
+        }
+        return "(match $fref { .Some(u_e) => u_e.to_wire(), .None => false })"
+    }
+    if fi.ftype.storage is .VecStr || fi.ftype.storage is .VecF64 || fi.ftype.storage is .VecValue || fi.ftype.storage is .Array { .. } || fi.ftype.storage is .Struct { .. } || fi.ftype.storage is .Union { .. } {
         return "($fref is .Some(_))"
     }
     needs.json_truthy = true
@@ -116,7 +170,7 @@ priv fn emit_truthy_expr(fi: FieldInfo, mut needs: Needs) -> str {
 
 priv fn emit_in_expr(fi: FieldInfo, lits: Vec<Lit>, mut needs: Needs) -> str {
     let fref: str = "f.${fi.ident}"
-    if fi.ftype.storage is .VecStr || fi.ftype.storage is .VecF64 || fi.ftype.storage is .VecValue {
+    if fi.ftype.storage.is_array() || fi.ftype.storage is .Struct { .. } || fi.ftype.storage is .Union { .. } {
         return "false"
     }
     if fi.ftype.storage is .Value {
@@ -146,15 +200,27 @@ priv fn emit_in_expr(fi: FieldInfo, lits: Vec<Lit>, mut needs: Needs) -> str {
             parts.push("u_s == ${str_literal(s)}")
         } else if fi.ftype.storage is .F64 && lit is .Num { value: n } {
             parts.push("u_n == ${number_literal(n)}")
+        } else if fi.ftype.storage is .Int && lit is .Num { value: n } {
+            parts.push("u_n.to_f64() == ${number_literal(n)}")
         } else if fi.ftype.storage is .Bool && lit is .Bool { value: b } {
             parts.push(if b { "u_b == true" } else { "u_b == false" })
+        } else if fi.ftype.storage is .Enum { scalar, .. } {
+            if scalar is .String && lit is .Str { value: s } {
+                parts.push("u_e.to_wire() == ${str_literal(s)}")
+            } else if scalar is .Number && lit is .Num { value: n } {
+                parts.push("u_e.to_wire().to_f64() == ${number_literal(n)}")
+            } else if scalar is .Bool && lit is .Bool { value: b } {
+                parts.push(if b { "u_e.to_wire() == true" } else { "u_e.to_wire() == false" })
+            }
         }
     }
     let body: str = join_parts(parts, " || ", "false")
     let null_case: str = if null_match { "true" } else { "false" }
-    let varname: str = if fi.ftype.storage is .Str {
+    let varname: str = if fi.ftype.storage is .Enum { .. } {
+        "u_e"
+    } else if fi.ftype.storage is .Str {
         "u_s"
-    } else if fi.ftype.storage is .F64 {
+    } else if fi.ftype.storage is .F64 || fi.ftype.storage is .Int {
         "u_n"
     } else {
         "u_b"
@@ -180,6 +246,52 @@ priv fn emit_contains_expr(fi: FieldInfo, lit: Lit, mut needs: Needs) -> str {
         needs.json_list_contains = true
         needs.json_equal = true
         return "(match $fref { .Some(u_xs) => u_json_list_contains(u_xs.view_of(), ${lit_value(lit)}), .None => false })"
+    }
+    if fi.ftype.storage is .Array { elem } {
+        if elem is .Str {
+            if lit is .Str { value: s } {
+                return "(match $fref { .Some(u_xs) => u_xs.contains(${str_literal(s)}), .None => false })"
+            }
+            return "false"
+        }
+        if elem is .F64 {
+            if lit is .Num { value: n } {
+                return "(match $fref { .Some(u_xs) => u_xs.contains(${number_literal(n)}), .None => false })"
+            }
+            return "false"
+        }
+        if elem is .Int {
+            if lit is .Num { value: n } {
+                return "({ let u_needle_f: f64 = ${number_literal(n)}; let u_needle: i64 = u_needle_f.to_i64(); match $fref { .Some(u_xs) => u_xs.contains(u_needle), .None => false } })"
+            }
+            return "false"
+        }
+        if elem is .Bool {
+            if lit is .Bool { value: b } {
+                let btxt: str = if b { "true" } else { "false" }
+                return "(match $fref { .Some(u_xs) => u_xs.contains($btxt), .None => false })"
+            }
+            return "false"
+        }
+        if elem is .Value {
+            needs.json_list_contains = true
+            needs.json_equal = true
+            return "(match $fref { .Some(u_xs) => u_json_list_contains(u_xs.view_of(), ${lit_value(lit)}), .None => false })"
+        }
+        if elem is .Enum { scalar, .. } {
+            if scalar is .String && lit is .Str { value: s } {
+                return "(match $fref { .Some(u_xs) => { let u_found = false; for u_it in u_xs { if u_it.to_wire() == ${str_literal(s)} { u_found = true } }; u_found }, .None => false })"
+            }
+            if scalar is .Number && lit is .Num { value: n } {
+                return "(match $fref { .Some(u_xs) => { let u_found = false; for u_it in u_xs { if u_it.to_wire().to_f64() == ${number_literal(n)} { u_found = true } }; u_found }, .None => false })"
+            }
+            if scalar is .Bool && lit is .Bool { value: b } {
+                let btxt: str = if b { "true" } else { "false" }
+                return "(match $fref { .Some(u_xs) => { let u_found = false; for u_it in u_xs { if u_it.to_wire() == $btxt { u_found = true } }; u_found }, .None => false })"
+            }
+            return "false"
+        }
+        return "false"
     }
     if fi.ftype.storage is .Value {
         needs.json_list_contains = true
@@ -297,8 +409,9 @@ priv fn emit_field_in_cond_expr(
     let name_lit: str = str_literal(ci.json_name.clone())
     if ci.ctype.storage is .VecStr {
         needs.require_vec_str = true
-        if fi.ftype.storage is .Str {
-            return "({ let u_xs = u_req_vec_str($cref, $name_lit)?; match $fref { .Some(u_s) => u_xs.contains(u_s), .None => false } })"
+        if fi.ftype.storage.is_string() {
+            let fval: str = if fi.ftype.storage is .Str { "u_s" } else { "u_e.to_wire()" }
+            return "({ let u_xs = u_req_vec_str($cref, $name_lit)?; match $fref { .Some($fval) => u_xs.contains($fval), .None => false } })"
         }
         if fi.ftype.storage is .Value {
             return "({ let u_xs = u_req_vec_str($cref, $name_lit)?; match $fref { .Some(u_v) => match u_v { .Str { value: u_s } => u_xs.contains(u_s), _ => false }, .None => false } })"
@@ -308,6 +421,12 @@ priv fn emit_field_in_cond_expr(
     needs.require_vec_f64 = true
     if fi.ftype.storage is .F64 {
         return "({ let u_xs = u_req_vec_f64($cref, $name_lit)?; match $fref { .Some(u_n) => u_xs.contains(u_n), .None => false } })"
+    }
+    if fi.ftype.storage is .Int {
+        return "({ let u_xs = u_req_vec_f64($cref, $name_lit)?; match $fref { .Some(u_n) => u_xs.contains(u_n.to_f64()), .None => false } })"
+    }
+    if fi.ftype.storage is .Enum { scalar: .Number, .. } {
+        return "({ let u_xs = u_req_vec_f64($cref, $name_lit)?; match $fref { .Some(u_e) => u_xs.contains(u_e.to_wire().to_f64()), .None => false } })"
     }
     if fi.ftype.storage is .Value {
         return "({ let u_xs = u_req_vec_f64($cref, $name_lit)?; match $fref { .Some(u_v) => match u_v.as_f64() { .Some(u_n) => u_xs.contains(u_n), .None => false }, .None => false } })"

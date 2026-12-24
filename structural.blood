@@ -1,0 +1,226 @@
+namespace umpire_gen
+
+/// st_semantic_kind maps a structural scalar to the Umpire semantic kind that
+/// rule evaluation uses for it.
+priv fn st_semantic_kind(s: ScalarKind) -> SemanticKind {
+    match s {
+        .String => .String
+        .Bool => .Bool
+        .Int => .Number
+        .Number => .Number
+    }
+}
+
+priv fn st_scalar_storage(s: ScalarKind) -> StorageType {
+    match s {
+        .String => .Str
+        .Bool => .Bool
+        .Int => .Int
+        .Number => .F64
+    }
+}
+
+/// st_storage_for_ref maps a resolved structural type ref to the StorageType
+/// carried by the availability Fields struct.
+priv fn st_storage_for_ref(r: StructTypeRef, spec: StructSpec) -> StorageType {
+    match r {
+        .Scalar { scalar, .. } => st_scalar_storage(scalar)
+        .Enum { name, scalar, .. } => .Enum { name: name.clone(), scalar: st_semantic_kind(scalar) }
+        .Object { name } => .Struct { name: name.clone() }
+        .Union { name } => .Union { name: name.clone() }
+        .Array { elem, .. } => .Array { elem: st_storage_for_ref(elem, spec) }
+        .Ref { name } => {
+            match spec.lookup(name) {
+                .Some(td) => match td.kind {
+                    .Scalar => st_scalar_storage(td.scalar)
+                    .Enum => .Enum { name: td.name.clone(), scalar: st_semantic_kind(td.scalar) }
+                    .Object => .Struct { name: td.name.clone() }
+                    .Union => .Union { name: td.name.clone() }
+                    .Array => match td.elem {
+                        .Some(elem) => .Array { elem: st_storage_for_ref(elem, spec) }
+                        .None => .Value
+                    }
+                }
+                .None => .Value
+            }
+        }
+    }
+}
+
+/// st_override_storage replaces semantic-side storage types on availability
+/// fields with the richer structural types from the value schema.
+priv fn st_override_storage(mut fields: Vec<FieldInfo>, spec: StructSpec) {
+    for i in 0..fields.len() {
+        for j in 0..spec.root.len() {
+            if spec.root[j].name == fields[i].json_name {
+                let fi: FieldInfo = fields[i].clone()
+                fi.ftype.storage = st_storage_for_ref(spec.root[j].ty.clone(), spec)
+                fields[i] = fi
+            }
+        }
+    }
+}
+
+/// generate_structural emits one self-contained Blood file combining value
+/// schema structural types with Umpire availability. Check and Challenge
+/// evaluate directly over the richer root field types.
+pub fn generate_structural(profile: Profile, cfg: Config) -> str fails { Error } {
+    let schema: Schema = parse_schema(profile.umpire_json.clone())?
+    if !valid_namespace(cfg.namespace_name.clone()) {
+        fail Error { message: "invalid namespace \"${cfg.namespace_name}\": expected dot-separated Blood identifiers" }
+    }
+    let schema_name: str = if cfg.schema_name.len() > 0 {
+        cfg.schema_name.clone()
+    } else {
+        "Schema"
+    }
+    if cfg.schema_name.len() > 0 && !valid_type_identifier(schema_name.clone()) {
+        fail Error { message: "invalid schema name \"${schema_name}\": expected a Blood type identifier" }
+    }
+    if is_reserved_type_name(schema_name.clone()) {
+        fail Error { message: "schema name \"${schema_name}\" collides with a generated declaration" }
+    }
+    let fields_name: str = if cfg.fields_name is .Some(fname) {
+        if !valid_type_identifier(fname.clone()) {
+            fail Error { message: "invalid fields name \"${fname}\": expected a Blood type identifier" }
+        }
+        fname
+    } else {
+        "${schema_name}Fields"
+    }
+    let cond_name: str = if cfg.conditions_name is .Some(cname) {
+        if !valid_type_identifier(cname.clone()) {
+            fail Error { message: "invalid conditions name \"${cname}\": expected a Blood type identifier" }
+        }
+        cname
+    } else {
+        "${schema_name}Conditions"
+    }
+    let avail_name: str = "${schema_name}Availability"
+    if !valid_type_identifier(avail_name.clone()) {
+        fail Error { message: "invalid generated availability name \"${avail_name}\"" }
+    }
+    if is_reserved_type_name(fields_name.clone()) {
+        fail Error { message: "fields name \"${fields_name}\" collides with a generated declaration" }
+    }
+    if is_reserved_type_name(cond_name.clone()) {
+        fail Error { message: "conditions name \"${cond_name}\" collides with a generated declaration" }
+    }
+    if fields_name == cond_name {
+        fail Error { message: "fields and conditions names must differ (both \"${fields_name}\")" }
+    }
+    if fields_name == avail_name {
+        fail Error { message: "fields name \"${fields_name}\" collides with the generated availability declaration" }
+    }
+    if cond_name == avail_name {
+        fail Error { message: "conditions name \"${cond_name}\" collides with the generated availability declaration" }
+    }
+    let snake_schema: str = if to_snake(schema_name.clone()).len() > 0 {
+        to_snake(schema_name.clone())
+    } else {
+        "schema"
+    }
+
+    let vs: std.json.Value = pv_parse_json(profile.value_schema_json.clone(), "value-schema is not valid JSON")?
+    let spec: StructSpec = sg_build(vs.clone(), schema_name.clone())?
+    let fields: Vec<FieldInfo> = infer_fields(schema.clone())
+    st_override_storage(mut fields, spec.clone())
+    let conds: Vec<ConditionInfo> = infer_conditions(schema.clone())
+    let topo_names: Vec<str> = compute_topo(schema.clone())?
+    let topo_pos: Vec<u64> = []
+    for i in 0..fields.len() {
+        topo_pos.push(0)
+    }
+    for pos in 0..topo_names.len() {
+        if field_position(fields, topo_names[pos].clone()) is .Some(idx) {
+            topo_pos[idx] = pos
+        }
+    }
+
+    let oneof_rules: Vec<Rule> = []
+    collect_oneof_rules(schema.rules.clone(), mut oneof_rules)
+    let oneofs: Vec<OneOfInfo> = []
+    let used: Vec<str> = []
+    for i in 0..fields.len() {
+        used.push(fields[i].ident.clone())
+    }
+    for i in 0..oneof_rules.len() {
+        let rule: Rule = oneof_rules[i].clone()
+        let active: str = unique_snake("active_${rule.group}", used.clone())
+        used.push(active.clone())
+        oneofs.push(OneOfInfo {
+            id: rule.oneof_id,
+            group: rule.group.clone(),
+            active: active,
+            branches: rule.branches.clone(),
+        })
+    }
+
+    let head: Code = Code.new()
+    head.line("// Code generated by umpire-blood-gen; DO NOT EDIT.")
+    head.line("")
+    head.line("namespace ${cfg.namespace_name}")
+    head.line("")
+    emit_field_status_type(mut head)
+
+    let types: Code = Code.new()
+    emit_fields_struct(mut types, fields.clone(), fields_name.clone())
+    emit_conditions_struct(mut types, conds.clone(), cond_name.clone())
+    emit_availability_struct(mut types, fields.clone(), avail_name.clone(), oneofs.clone())
+    sg_emit_structural_types(mut types, spec.clone())
+
+    let needs: Needs = Needs {}
+    let check_code: Code = Code.new()
+    emit_check_function(
+        mut check_code,
+        schema.clone(),
+        fields.clone(),
+        conds.clone(),
+        topo_names,
+        topo_pos,
+        oneofs.clone(),
+        fields_name.clone(),
+        cond_name.clone(),
+        avail_name,
+        mut needs,
+    )
+    let challenge_code: Code = Code.new()
+    emit_challenge_function(mut challenge_code, schema.clone(), fields.clone(), fields_name, cond_name)
+
+    let helpers: Code = Code.new()
+    if needs.require_bool {
+        emit_require_helper(mut helpers, "u_req_bool", "bool", "u_b", "u_b")
+    }
+    if needs.require_str {
+        emit_require_helper(mut helpers, "u_req_str", "str", "u_s", "u_s.clone()")
+    }
+    if needs.require_f64 {
+        emit_require_helper(mut helpers, "u_req_f64", "f64", "u_n", "u_n")
+    }
+    if needs.require_vec_str {
+        emit_require_helper(mut helpers, "u_req_vec_str", "Vec<str>", "u_xs", "u_xs.clone()")
+    }
+    if needs.require_vec_f64 {
+        emit_require_helper(mut helpers, "u_req_vec_f64", "Vec<f64>", "u_xs", "u_xs.clone()")
+    }
+    emit_json_helpers(mut helpers, needs)
+    if needs.append_reasons {
+        emit_append_reasons_helper(mut helpers)
+    }
+    emit_oneof_helper(mut helpers, needs)
+    emit_check_helpers(mut helpers, needs)
+    emit_sat_helpers(mut helpers, fields.clone())
+    sg_emit_structural_helpers(mut helpers)
+
+    let structural_code: Code = Code.new()
+    sg_emit_structural_functions(mut structural_code, spec, fields_name.clone(), snake_schema.clone())
+
+    let result: str = ""
+    result.push(head.text())
+    result.push(types.text())
+    result.push(helpers.text())
+    result.push(check_code.text())
+    result.push(challenge_code.text())
+    result.push(structural_code.text())
+    result
+}

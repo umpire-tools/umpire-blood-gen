@@ -15,15 +15,20 @@ pub enum SemanticKind {
 /// StorageType is the concrete Blood representation emitted for a field,
 /// including its JSON decode path. Stage 2 field type overrides replace this
 /// side of the pair without changing semantic rules.
-@derive(Eq, Copy)
+@derive(Eq)
 pub enum StorageType {
     Str
     F64
     Bool
+    Int
     VecStr
     VecF64
     VecValue
     Value
+    Enum { name: str, scalar: SemanticKind }
+    Struct { name: str }
+    Union { name: str }
+    Array { elem: StorageType }
 }
 
 pub fn StorageType.blood_type(t: StorageType) -> str {
@@ -31,20 +36,63 @@ pub fn StorageType.blood_type(t: StorageType) -> str {
         .Str => "str"
         .F64 => "f64"
         .Bool => "bool"
+        .Int => "i64"
         .VecStr => "Vec<str>"
         .VecF64 => "Vec<f64>"
         .VecValue => "Vec<std.json.Value>"
         .Value => "std.json.Value"
+        .Enum { name, .. } => name.clone()
+        .Struct { name } => name.clone()
+        .Union { name } => name.clone()
+        .Array { elem } => "Vec<${elem.blood_type()}>"
     }
 }
 
 pub fn StorageType.is_copy(t: StorageType) -> bool {
-    t is .Bool || t is .F64
+    match t {
+        .Bool | .F64 | .Int | .Enum { .. } => true
+        _ => false
+    }
+}
+
+pub fn StorageType.is_array(t: StorageType) -> bool {
+    match t {
+        .VecStr | .VecF64 | .VecValue | .Array { .. } => true
+        _ => false
+    }
+}
+
+pub fn StorageType.is_string(t: StorageType) -> bool {
+    match t {
+        .Str => true
+        .Enum { scalar, .. } => scalar is .String
+        _ => false
+    }
+}
+
+pub fn StorageType.is_number(t: StorageType) -> bool {
+    match t {
+        .F64 | .Int => true
+        .Enum { scalar, .. } => scalar is .Number
+        _ => false
+    }
+}
+
+pub fn StorageType.is_bool(t: StorageType) -> bool {
+    match t {
+        .Bool => true
+        .Enum { scalar, .. } => scalar is .Bool
+        _ => false
+    }
+}
+
+pub fn StorageType.is_named_enum(t: StorageType) -> bool {
+    t is .Enum { .. }
 }
 
 /// FieldType pairs a field's Umpire semantic kind with its emitted Blood
 /// storage/type representation.
-@derive(Eq, Copy)
+@derive(Eq)
 pub struct FieldType {
     pub kind: SemanticKind = .Any
     pub storage: StorageType = .Value

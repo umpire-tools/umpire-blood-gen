@@ -1,0 +1,186 @@
+namespace umpire_gen
+
+/// ju_obj_get returns the value for key in a JSON object, or .None.
+pub fn ju_obj_get(obj: std.json.Value, key: str) -> Option<std.json.Value> {
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                return .Some(values[i].clone())
+            }
+        }
+    }
+    .None
+}
+
+/// ju_obj_has reports whether a JSON object contains key.
+pub fn ju_obj_has(obj: std.json.Value, key: str) -> bool {
+    if obj is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// ju_obj_keys returns a cloned list of an object's keys in document order.
+pub fn ju_obj_keys(obj: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if obj is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            out.push(keys[i].clone())
+        }
+    }
+    out
+}
+
+/// ju_sorted_keys returns an object's keys sorted lexicographically.
+pub fn ju_sorted_keys(obj: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = ju_obj_keys(obj)
+    let n: u64 = out.len()
+    for i in 1..n {
+        let j: u64 = i
+        while j > 0 {
+            let prev: u64 = j - 1
+            if std.text.cmp(out[prev].clone(), out[j].clone()) is .Greater {
+                let a: str = out[prev].clone()
+                let b: str = out[j].clone()
+                out[prev] = b
+                out[j] = a
+                j = prev
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+/// ju_escape_ptr escapes a JSON Pointer token per RFC 6901.
+pub fn ju_escape_ptr(token: str) -> str {
+    let out: str = std.text.replace(token.clone(), "~", "~0")
+    std.text.replace(out, "/", "~1")
+}
+
+/// ju_ref_wire resolves one local #/$defs/<token> reference.
+pub fn ju_ref_wire(ref: str) -> Option<str> {
+    let prefix: str = "#/$$defs/"
+    if !ref.starts_with(prefix) {
+        return .None
+    }
+    let token: str = ref[prefix.len()..].clone()
+    if token.len() == 0 || token.contains("/") {
+        return .None
+    }
+    let b = std.text.Builder.new()
+    let i: u64 = 0
+    while i < token.len() {
+        if token.byte(i) != '~' {
+            b.push_ascii(std.text.Ascii(token.byte(i)))
+            i += 1
+            continue
+        }
+        if i + 1 >= token.len() {
+            return .None
+        }
+        let next: u8 = token.byte(i + 1)
+        if next == '0' {
+            b.push_ascii(std.text.Ascii('~'))
+        } else if next == '1' {
+            b.push_ascii(std.text.Ascii('/'))
+        } else {
+            return .None
+        }
+        i += 2
+    }
+    .Some(b.finish())
+}
+
+/// ju_cp_len counts Unicode code points, matching JSON Schema minLength/maxLength.
+pub fn ju_cp_len(s: str) -> u64 {
+    let n: u64 = 0
+    for _cp in s.chars() {
+        n += 1
+    }
+    n
+}
+
+pub fn ju_number_f64(v: std.json.Value) -> Option<f64> {
+    if v is .Number { .. } {
+        return v.as_f64()
+    }
+    .None
+}
+
+pub fn ju_is_integral_number(v: std.json.Value) -> bool {
+    if ju_number_f64(v.clone()) is .Some(n) {
+        return std.f64.is_finite(n) && n == std.f64.floor(n)
+    }
+    false
+}
+
+pub fn ju_is_finite_number(v: std.json.Value) -> bool {
+    if ju_number_f64(v) is .Some(n) {
+        return std.f64.is_finite(n)
+    }
+    false
+}
+
+/// ju_is_safe_integer reports whether v is a JSON integer in the JavaScript
+/// safe-integer range [-9007199254740991, 9007199254740991].
+pub fn ju_is_safe_integer(v: std.json.Value) -> bool {
+    if ju_number_f64(v) is .Some(n) {
+        if !std.f64.is_finite(n) || n != std.f64.floor(n) {
+            return false
+        }
+        return n >= -9007199254740991.0 && n <= 9007199254740991.0
+    }
+    false
+}
+
+/// ju_is_safe_number reports whether v is a finite JSON number within the
+/// JavaScript safe-integer magnitude limit.
+pub fn ju_is_safe_number(v: std.json.Value) -> bool {
+    if ju_number_f64(v) is .Some(n) {
+        if !std.f64.is_finite(n) {
+            return false
+        }
+        return n >= -9007199254740991.0 && n <= 9007199254740991.0
+    }
+    false
+}
+
+/// ju_count_ok returns (valid, safe) for a non-negative integer count keyword.
+pub fn ju_count_ok(v: std.json.Value) -> (bool, bool) {
+    if ju_number_f64(v) is .Some(n) {
+        if !std.f64.is_finite(n) || n != std.f64.floor(n) || n < 0.0 {
+            return (false, false)
+        }
+        return (true, n <= 9007199254740991.0)
+    }
+    (false, false)
+}
+
+pub fn ju_is_primitive(v: std.json.Value) -> bool {
+    v.is_null() || v.is_bool() || v.is_number() || v.is_str()
+}
+
+/// ju_equal_primitive compares two JSON primitives, treating numbers by value.
+pub fn ju_equal_primitive(a: std.json.Value, b: std.json.Value) -> bool {
+    if a is .Null {
+        return b is .Null
+    }
+    if a is .Bool { value: x } {
+        return if b is .Bool { value: y } { x == y } else { false }
+    }
+    if a is .Str { value: x } {
+        return if b is .Str { value: y } { x == y } else { false }
+    }
+    if ju_number_f64(a.clone()) is .Some(x) {
+        if ju_number_f64(b) is .Some(y) {
+            return x == y
+        }
+    }
+    false
+}

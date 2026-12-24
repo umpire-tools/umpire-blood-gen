@@ -1,0 +1,537 @@
+namespace umpire_gen
+
+priv fn pf_base_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Env.var("UMPIRE_SPEC_PROFILES_CONFORMANCE_DIR") is .Some(v) {
+        return v
+    }
+    for cand in ["spec/profiles/conformance", "../spec/profiles/conformance", "../../spec/profiles/conformance"] {
+        if std.sys.Fs.exists("$cand/index.json")? {
+            return cand.clone()
+        }
+    }
+    "spec/profiles/conformance"
+}
+
+/// pf_definition_issues_match reports whether the actual issue set equals the
+/// expected JSON list of { code, path } objects, comparing in both directions.
+priv fn pf_definition_issues_match(actual: Vec<DefinitionIssue>, expected: std.json.Value) -> bool {
+    if expected is .List { items: exp_items } {
+        if exp_items.len() != actual.len() {
+            return false
+        }
+        for i in 0..actual.len() {
+            let a: DefinitionIssue = actual[i]
+            let found: bool = false
+            for j in 0..exp_items.len() {
+                if exp_items[j] is .Object { keys, values } {
+                let code_ok: bool = false
+                let path_ok: bool = false
+                for k in 0..keys.len() {
+                    if keys[k] == "code" && values[k] is .Str { value: s } {
+                        if s == a.code {
+                            code_ok = true
+                        }
+                    }
+                    if keys[k] == "path" && values[k] is .Str { value: s } {
+                        if s == a.path {
+                            path_ok = true
+                        }
+                    }
+                }
+                if code_ok && path_ok {
+                    found = true
+                }
+            }
+            }
+            if !found {
+                return false
+            }
+        }
+        return true
+    }
+    false
+}
+
+priv fn pf_runner_main_template() -> str {
+    let b = std.text.Builder.new()
+    b.push_line(r#"namespace fixture_pkg"#)
+    b.push_line("")
+    b.push_line(r#"priv fn field_value(obj: std.json.Value, key: str) -> Option<std.json.Value> {"#)
+    b.push_line(r#"    if obj is .Object { keys, values } {"#)
+    b.push_line(r#"        for i in 0..keys.len() {"#)
+    b.push_line(r#"            if keys[i] == key {"#)
+    b.push_line(r#"                return .Some(values[i].clone())"#)
+    b.push_line(r#"            }"#)
+    b.push_line(r#"        }"#)
+    b.push_line(r#"    }"#)
+    b.push_line(r#"    .None"#)
+    b.push_line(r#"}"#)
+    b.push_line("")
+    b.push_line(r#"priv fn empty_object() -> std.json.Value {"#)
+    b.push_line(r#"    let ks: buf<str> = std.buf.new<str>()"#)
+    b.push_line(r#"    let vs: buf<std.json.Value> = std.buf.new<std.json.Value>()"#)
+    b.push_line(r#"    .Object { keys: ks, values: vs }"#)
+    b.push_line(r#"}"#)
+    b.push_line("")
+    b.push_line(r#"priv fn json_equal_ci(a: std.json.Value, b: std.json.Value) -> bool {"#)
+    b.push_line(r#"    match a {"#)
+    b.push_line(r#"        .Null => b is .Null"#)
+    b.push_line(r#"        .Bool { value: x } => if b is .Bool { value: y } { x == y } else { false }"#)
+    b.push_line(r#"        .Number { .. } => {"#)
+    b.push_line(r#"            let n = a.as_f64()"#)
+    b.push_line(r#"            if b.as_f64() is .Some(m) && n is .Some(x) { x == m } else { false }"#)
+    b.push_line(r#"        }"#)
+    b.push_line(r#"        .Str { value: x } => if b is .Str { value: y } { x == y } else { false }"#)
+    b.push_line(r#"        .List { items: xs } => {"#)
+    b.push_line(r#"            if b is .List { items: ys } {"#)
+    b.push_line(r#"                if xs.len() != ys.len() { return false }"#)
+    b.push_line(r#"                for i in 0..xs.len() {"#)
+    b.push_line(r#"                    if !json_equal_ci(xs[i], ys[i]) { return false }"#)
+    b.push_line(r#"                }"#)
+    b.push_line(r#"                return true"#)
+    b.push_line(r#"            }"#)
+    b.push_line(r#"            false"#)
+    b.push_line(r#"        }"#)
+    b.push_line(r#"        .Object { keys: ks, values: vs } => {"#)
+    b.push_line(r#"            if b is .Object { keys: k2, values: v2 } {"#)
+    b.push_line(r#"                if ks.len() != k2.len() { return false }"#)
+    b.push_line(r#"                for i in 0..ks.len() {"#)
+    b.push_line(r#"                    let found: bool = false"#)
+    b.push_line(r#"                    for j in 0..k2.len() {"#)
+    b.push_line(r#"                        if k2[j] == ks[i] {"#)
+    b.push_line(r#"                            if !json_equal_ci(vs[i], v2[j]) { return false }"#)
+    b.push_line(r#"                            found = true"#)
+    b.push_line(r#"                            break"#)
+    b.push_line(r#"                        }"#)
+    b.push_line(r#"                    }"#)
+    b.push_line(r#"                    if !found { return false }"#)
+    b.push_line(r#"                }"#)
+    b.push_line(r#"                return true"#)
+    b.push_line(r#"            }"#)
+    b.push_line(r#"            false"#)
+    b.push_line(r#"        }"#)
+    b.push_line(r#"    }"#)
+    b.push_line(r#"}"#)
+    b.push_line("")
+    b.push_line(r#"priv fn issues_to_value(issues: Vec<StructuralIssue>) -> std.json.Value {"#)
+    b.push_line(r#"    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()"#)
+    b.push_line(r#"    for i in 0..issues.len() {"#)
+    b.push_line(r#"        std.buf.push(mut items, StructuralIssue.to_value(issues[i]))"#)
+    b.push_line(r#"    }"#)
+    b.push_line(r#"    .List { items: items }"#)
+    b.push_line(r#"}"#)
+    b.push_line("")
+    b.push_line(r#"pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, Error } {"#)
+    b.push_line(r#"    let text: str = std.sys.Fs.read_text(__FIXTURE_PATH__)?"#)
+    b.push_line(r#"    let root: std.json.Value = std.json.Value.parse(text)?"#)
+    b.push_line(r#"    let failures: u64 = 0"#)
+    b.push_line(r#"    let cases_run: u64 = 0"#)
+    b.push_line(r#"    if field_value(root, "cases") is .Some(cases_val) {"#)
+    b.push_line(r#"        if cases_val is .List { items: case_items } {"#)
+    b.push_line(r#"            let case_view = case_items.view_of()"#)
+    b.push_line(r#"            for u_ci in 0..case_view.len() {"#)
+    b.push_line(r#"                let case_val: std.json.Value = case_view[u_ci].clone()"#)
+    b.push_line(r#"                cases_run += 1"#)
+    b.push_line(r#"                let case_id: str = if field_value(case_val.clone(), "id") is .Some(idv) {"#)
+    b.push_line(r#"                    idv.as_str() ?? """#)
+    b.push_line(r#"                } else {"#)
+    b.push_line(r#"                    """#)
+    b.push_line(r#"                }"#)
+    b.push_line(r#"                let values_val: std.json.Value = field_value(case_val.clone(), "values") ?? empty_object()"#)
+    b.push_line(r#"                let values_json: str = std.json.Value.encode(values_val)"#)
+    b.push_line(r#"                let issues: Vec<StructuralIssue> = validate___SNAKE___json(values_json)"#)
+    b.push_line(r#"                let actual_issues: std.json.Value = issues_to_value(issues)"#)
+    b.push_line(r#"                let expected_struct: std.json.Value = field_value(case_val.clone(), "expectedStructure") ?? .Null"#)
+    b.push_line(r#"                let expected_valid: bool = match field_value(expected_struct.clone(), "valid") {"#)
+    b.push_line(r#"                    .Some(v) => v is .Bool { value: b } && b"#)
+    b.push_line(r#"                    .None => false"#)
+    b.push_line(r#"                }"#)
+    b.push_line(r#"                let expected_issues: std.json.Value = field_value(expected_struct.clone(), "issues") ?? .Null"#)
+    b.push_line(r#"                let struct_ok: bool = expected_valid == (issues.len() == 0) && json_equal_ci(actual_issues.clone(), expected_issues.clone())"#)
+    b.push_line(r#"                if !struct_ok {"#)
+    b.push_line(r#"                    failures += 1"#)
+    b.push_line(r#"                    std.sys.Stdio.write_out("FAIL __FIXTURE_ID__ ${case_id} structure:\n  expected_valid: ${expected_valid}\n  expected_issues: ${std.json.Value.encode(expected_issues)}\n  actual_issues:   ${std.json.Value.encode(actual_issues)}\n")?"#)
+    b.push_line(r#"                }"#)
+    b.push_line(r#"                if expected_valid {"#)
+    b.push_line(r#"                    if field_value(case_val.clone(), "expectedAvailability") is .Some(ea) {"#)
+    b.push_line(r#"                        let conds_val: std.json.Value = field_value(case_val.clone(), "conditions") ?? empty_object()"#)
+    b.push_line(r#"                        let f_res: Result<__FIELDS__, Error> = try decode___SNAKE__(values_json)"#)
+    b.push_line(r#"                        match f_res {"#)
+    b.push_line(r#"                            .Ok(f) => {"#)
+    b.push_line(r#"                                let c: __COND__ = if conds_val is .Object {"#)
+    b.push_line(r#"                                    __COND__.from_json_object(conds_val)"#)
+    b.push_line(r#"                                } else {"#)
+    b.push_line(r#"                                    __COND__.default()"#)
+    b.push_line(r#"                                }"#)
+    b.push_line(r#"                                let check_res: Result<__AVAIL__, Error> = try check(f, c, .None)"#)
+    b.push_line(r#"                                match check_res {"#)
+    b.push_line(r#"                                    .Ok(avail) => {"#)
+    b.push_line(r#"                                        let actual: std.json.Value = __AVAIL__.to_value(avail)"#)
+    b.push_line(r#"                                        if !json_equal_ci(actual.clone(), ea.clone()) {"#)
+    b.push_line(r#"                                            failures += 1"#)
+    b.push_line(r#"                                            std.sys.Stdio.write_out("FAIL __FIXTURE_ID__ ${case_id} availability:\n  expected: ${std.json.Value.encode(ea)}\n  actual:   ${std.json.Value.encode(actual)}\n")?"#)
+    b.push_line(r#"                                        }"#)
+    b.push_line(r#"                                    }"#)
+    b.push_line(r#"                                    .Err(err) => {"#)
+    b.push_line(r#"                                        failures += 1"#)
+    b.push_line(r#"                                        std.sys.Stdio.write_out("FAIL __FIXTURE_ID__ ${case_id}: check failed: ${err.message}\n")?"#)
+    b.push_line(r#"                                    }"#)
+    b.push_line(r#"                                }"#)
+    b.push_line(r#"                            }"#)
+    b.push_line(r#"                            .Err(err) => {"#)
+    b.push_line(r#"                                failures += 1"#)
+    b.push_line(r#"                                std.sys.Stdio.write_out("FAIL __FIXTURE_ID__ ${case_id}: decode failed: ${err.message}\n")?"#)
+    b.push_line(r#"                            }"#)
+    b.push_line(r#"                        }"#)
+    b.push_line(r#"                    }"#)
+    b.push_line(r#"                }"#)
+    b.push_line(r#"            }"#)
+    b.push_line(r#"        }"#)
+    b.push_line(r#"    }"#)
+    b.push_line(r#"    if failures > 0 {"#)
+    b.push_line(r#"        std.sys.Stdio.write_out("FAIL __FIXTURE_ID__: ${failures} of ${cases_run} cases failed\n")?"#)
+    b.push_line(r#"        1"#)
+    b.push_line(r#"    } else {"#)
+    b.push_line(r#"        std.sys.Stdio.write_out("PASS __FIXTURE_ID__: ${cases_run} cases\n")?"#)
+    b.push_line(r#"        0"#)
+    b.push_line(r#"    }"#)
+    b.push_line(r#"}"#)
+    b.finish()
+}
+
+priv fn pf_substitute_template(
+    template: str,
+    snake: str,
+    fields_name: str,
+    cond_name: str,
+    avail_name: str,
+    fixture_path: str,
+) -> str {
+    let out: str = std.text.replace(template, "__SNAKE__", snake)
+    out = std.text.replace(out, "__FIELDS__", fields_name)
+    out = std.text.replace(out, "__COND__", cond_name)
+    out = std.text.replace(out, "__AVAIL__", avail_name)
+    out = std.text.replace(out, "__FIXTURE_PATH__", fixture_path)
+    out
+}
+
+priv fn pf_write_fixture_package(
+    pkg_dir: str,
+    generated_src: str,
+    main_src: str,
+    use_regex: bool,
+    repo_root: str,
+) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all(pkg_dir)?
+    let manifest: str = if use_regex {
+        "Package {\n    name: \"fixture_pkg\"\n    entry: \"fixture_pkg.main\"\n    deps: [Dep { name: \"regex\", source: .Blood }]\n}\n"
+    } else {
+        "Package {\n    name: \"fixture_pkg\"\n    entry: \"fixture_pkg.main\"\n}\n"
+    }
+    std.sys.write_text("$pkg_dir/package.blood", manifest)?
+    if use_regex {
+        let lock: str = std.sys.Fs.read_text("$repo_root/package.lock")?
+        std.sys.write_text("$pkg_dir/package.lock", lock)?
+    }
+    std.sys.write_text("$pkg_dir/generated.blood", generated_src)?
+    std.sys.write_text("$pkg_dir/main.blood", main_src)?
+}
+
+priv fn pf_run_fixture_package(pkg_dir: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("blood")
+    std.sys.in_dir(mut cmd, pkg_dir)
+    std.sys.arg(mut cmd, "run")
+    std.sys.arg(mut cmd, "--dev")
+    std.sys.arg(mut cmd, "fixture_pkg.main")
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn pf_output_is_ok(out: std.sys.Output) -> bool {
+    out.status is std.sys.Exit.Code { code: 0 }
+}
+
+priv fn pf_format_output_failure(label: str, out: std.sys.Output) -> str {
+    "FAIL $label:\n${out.stdout}${out.stderr}"
+}
+
+priv fn pf_run_positive_fixture(
+    base_dir: str,
+    repo_root: str,
+    entry: std.json.Value,
+) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let id: str = conf_string_field(entry.clone(), "id")
+    let path: str = conf_string_field(entry, "path")
+    let fixture_path: str = std.path.join(base_dir.clone(), path)
+    let fixture_text: str = std.sys.Fs.read_text(fixture_path.clone())?
+    let fixture_val: std.json.Value = std.json.Value.parse(fixture_text)?
+    let profile_val: std.json.Value = conf_value_field(fixture_val, "profile") ?? .Null
+    let profile_json: str = std.json.Value.encode(profile_val)
+    let schema_name: str = safe_type(id.clone())
+    let cfg: Config = Config {
+        namespace_name: "fixture_pkg",
+        schema_name: schema_name.clone(),
+        fields_name: .None,
+        conditions_name: .None,
+    }
+    let gen: Result<str, ProfileError> = try generate_profile(profile_json.clone(), cfg)
+    if gen is .Err(err) {
+        return .Some("FAIL $id: generate_profile failed: ${err.message}")
+    }
+    let source: str = match gen {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+    let fields_name: str = "${schema_name}Fields"
+    let cond_name: str = "${schema_name}Conditions"
+    let avail_name: str = "${schema_name}Availability"
+    let snake: str = if to_snake(schema_name.clone()).len() > 0 {
+        to_snake(schema_name.clone())
+    } else {
+        "schema"
+    }
+    let umpire_val: std.json.Value = conf_value_field(profile_val, "umpire") ?? .Null
+    let umpire_json: str = std.json.Value.encode(umpire_val)
+    let parsed: Result<Schema, Error> = try parse_schema(umpire_json.clone())
+    let use_regex: bool = match parsed {
+        .Ok(schema) => schema_uses_regex(schema),
+        .Err(_) => false,
+    }
+    let mut_main: str = pf_substitute_template(
+        pf_runner_main_template(),
+        snake.clone(),
+        fields_name.clone(),
+        cond_name.clone(),
+        avail_name.clone(),
+        str_literal(fixture_path.clone()),
+    )
+    let td = std.r#test.TempDir.with_prefix("umpire-profile-conf")?
+    defer std.r#test.TempDir.close_quiet(move td)
+    let pkg_dir: str = td.join("pkg")?
+    pf_write_fixture_package(pkg_dir.clone(), source.clone(), mut_main, use_regex, repo_root)?
+    let out: std.sys.Output = pf_run_fixture_package(pkg_dir)?
+    if pf_output_is_ok(out.clone()) {
+        .None
+    } else {
+        .Some(pf_format_output_failure("profile fixture $id", out))
+    }
+}
+
+priv fn pf_run_definition_failure(failure: std.json.Value) -> Option<str> {
+    let fid: str = conf_string_field(failure.clone(), "id")
+    let profile_val: std.json.Value = conf_value_field(failure.clone(), "profile") ?? .Null
+    let profile_json: str = std.json.Value.encode(profile_val)
+    let cfg: Config = Config {
+        namespace_name: "fixture_pkg",
+        schema_name: safe_type(fid.clone()),
+        fields_name: .None,
+        conditions_name: .None,
+    }
+    let gen: Result<str, ProfileError> = try generate_profile(profile_json.clone(), cfg)
+    match gen {
+        .Ok(_) => {
+            .Some("FAIL $fid: expected generate_profile to fail closed, but it succeeded")
+        }
+        .Err(err) => {
+            if pf_definition_issues_match(err.issues.clone(), conf_value_field(failure.clone(), "expectedDefinitionIssues") ?? .Null) {
+                .None
+            } else {
+                let b = std.text.Builder.new()
+                b.push_str("FAIL $fid: definition issues mismatch\n  expected: ")
+                b.push_str(std.json.Value.encode(conf_value_field(failure, "expectedDefinitionIssues") ?? .Null))
+                b.push_str("\n  actual:   [")
+                for i in 0..err.issues.len() {
+                    if i > 0 {
+                        b.push_str(", ")
+                    }
+                    b.push_str("{ code: \"${err.issues[i].code}\", path: \"${err.issues[i].path}\" }")
+                }
+                b.push_str("]\n")
+                .Some(b.finish())
+            }
+        }
+    }
+}
+
+test "profile v1 conformance" {
+    provide { std.sys.Host } {
+        let base_raw: str = pf_base_dir()?
+        let base: str = std.sys.Fs.resolve(base_raw)?
+        let repo_root: str = conf_find_repo_root()?
+        let index_text: str = std.sys.Fs.read_text("$base/index.json")?
+        let index_val: std.json.Value = std.json.Value.parse(index_text)?
+        let fails: Vec<str> = []
+        if !conf_version_is_one(index_val.clone()) {
+            fails.push("FAIL profile conformance index: fixtureVersion must be 1")
+        }
+        let positive_fixtures: u64 = 0
+        let positive_passed: u64 = 0
+        let positive_cases: u64 = 0
+        let positive_cases_passed: u64 = 0
+        if conf_value_field(index_val.clone(), "fixtures") is .Some(fv) {
+            if fv is .List { items: fitems } {
+                let fview = fitems.view_of()
+                for i in 0..fview.len() {
+                    let entry: std.json.Value = fview[i].clone()
+                    positive_fixtures += 1
+                    let fixture_id: str = conf_string_field(entry.clone(), "id")
+                    let fixture_text: str = std.sys.Fs.read_text(std.path.join(base, conf_string_field(entry.clone(), "path")))?
+                    let fixture_val: std.json.Value = std.json.Value.parse(fixture_text)?
+                    if !conf_version_is_one(fixture_val.clone()) {
+                        fails.push("FAIL fixture $fixture_id: fixtureVersion must be 1")
+                    }
+                    let case_count: u64 = 0
+                    if conf_value_field(fixture_val.clone(), "cases") is .Some(cv) {
+                        if cv is .List { items: citems } {
+                            case_count = citems.len()
+                        } else {
+                            fails.push("FAIL fixture $fixture_id: cases must be an array")
+                        }
+                    } else {
+                        fails.push("FAIL fixture $fixture_id: cases must be an array")
+                    }
+                    positive_cases += case_count
+                    let detail: Option<str> = pf_run_positive_fixture(base, repo_root, entry)?
+                    if detail is .Some(d) {
+                        fails.push(d)
+                    } else {
+                        positive_passed += 1
+                        positive_cases_passed += case_count
+                    }
+                }
+            } else {
+                fails.push("FAIL profile conformance index: fixtures must be an array")
+            }
+        } else {
+            fails.push("FAIL profile conformance index: fixtures must be an array")
+        }
+        let failure_cases: u64 = 0
+        let failure_passed: u64 = 0
+        if conf_value_field(index_val.clone(), "failures") is .Some(ffv) {
+            if ffv is .List { items: ff_items } {
+                let ffview = ff_items.view_of()
+                for i in 0..ffview.len() {
+                    let fentry: std.json.Value = ffview[i].clone()
+                    let failures_id: str = conf_string_field(fentry.clone(), "id")
+                    let failures_text: str = std.sys.Fs.read_text(std.path.join(base, conf_string_field(fentry.clone(), "path")))?
+                    let failures_val: std.json.Value = std.json.Value.parse(failures_text)?
+                    if conf_value_field(failures_val.clone(), "failures") is .Some(fcases) {
+                        if fcases is .List { items: fcase_items } {
+                            let cview = fcase_items.view_of()
+                            for j in 0..cview.len() {
+                                let fcase: std.json.Value = cview[j].clone()
+                                failure_cases += 1
+                                if pf_run_definition_failure(fcase) is .Some(d) {
+                                    fails.push(d)
+                                } else {
+                                    failure_passed += 1
+                                }
+                            }
+                        } else {
+                            fails.push("FAIL $failures_id: failures must be an array")
+                        }
+                    } else {
+                        fails.push("FAIL $failures_id: failures must be an array")
+                    }
+                }
+            } else {
+                fails.push("FAIL profile conformance index: failures must be an array")
+            }
+        } else {
+            fails.push("FAIL profile conformance index: failures must be an array")
+        }
+        std.sys.Stdio.write_out("profile conformance: positive fixtures ${positive_passed}/${positive_fixtures} (${positive_cases_passed}/${positive_cases} cases), definition failures ${failure_passed}/${failure_cases}\n")?
+        if fails.len() > 0 {
+            for i in 0..fails.len() {
+                std.sys.Stdio.write_out("${fails[i]}\n")?
+            }
+        }
+        assert fails.len() == 0
+    }
+}
+
+test "profile parse errors and composed mode" {
+    provide { std.sys.Host } {
+        let fails: Vec<str> = []
+        // Invalid JSON fails hard.
+        let r1: Result<ProfileResult, Error> = try parse_profile("not json")
+        if r1 is .Ok(_) {
+            fails.push("FAIL parse_profile: invalid JSON accepted")
+        }
+        // Missing keys fail hard.
+        let r2: Result<ProfileResult, Error> = try parse_profile("{}")
+        if r2 is .Ok(_) {
+            fails.push("FAIL parse_profile: empty document accepted")
+        }
+        // Wrong $schema fails hard.
+        let r3: Result<ProfileResult, Error> = try parse_profile(r#"{"$schema":"https://example.com/x","profileVersion":1,"valueSchema":{},"umpire":{}}"#)
+        if r3 is .Ok(_) {
+            fails.push("FAIL parse_profile: wrong $$schema accepted")
+        }
+        // Wrong profileVersion fails hard.
+        let r4: Result<ProfileResult, Error> = try parse_profile(r#"{"$schema":"https://spec.umpire.tools/profiles/json-schema/v1/profile.schema.json","profileVersion":2,"valueSchema":{},"umpire":{}}"#)
+        if r4 is .Ok(_) {
+            fails.push("FAIL parse_profile: profileVersion 2 accepted")
+        }
+        // parse_composed requires both documents.
+        let r5: Result<ProfileResult, Error> = try parse_composed("", "{}")
+        if r5 is .Ok(_) {
+            fails.push("FAIL parse_composed: empty umpire accepted")
+        }
+        let r6: Result<ProfileResult, Error> = try parse_composed("{}", "")
+        if r6 is .Ok(_) {
+            fails.push("FAIL parse_composed: empty value-schema accepted")
+        }
+        // parse_composed rejects a mismatched umpire field set via cross-field
+        // validation, while a well-formed pair parses with zero issues.
+        let umpire: str = r#"{"version":1,"fields":{"name":{"isEmpty":"string"}},"rules":[]}"#
+        let vs: str = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string","minLength":1}},"required":["name"],"additionalProperties":false}"#
+        let res: Result<ProfileResult, Error> = try parse_composed(umpire.clone(), vs.clone())
+        match res {
+            .Ok(r) => {
+                if r.issues.len() > 0 {
+                    fails.push("FAIL parse_composed: well-formed pair produced issues")
+                }
+            }
+            .Err(err) => {
+                fails.push("FAIL parse_composed: well-formed pair failed: ${err.message}")
+            }
+        }
+        // generate_composed produces a self-contained file.
+        let cfg: Config = Config {
+            namespace_name: "fixture_pkg",
+            schema_name: "Composed",
+            fields_name: .None,
+            conditions_name: .None,
+        }
+        let gen: Result<str, ProfileError> = try generate_composed(umpire.clone(), vs.clone(), cfg)
+        match gen {
+            .Ok(src) => {
+                if !src.contains("pub struct ComposedFields") || !src.contains("validate_composed_json") || !src.contains("decode_composed") {
+                    fails.push("FAIL generate_composed: missing expected declarations")
+                }
+                if src.contains("pub struct Error {") {
+                    let err_count: u64 = 0
+                    for line in src.split("\n") {
+                        if line == "pub struct Error {" {
+                            err_count += 1
+                        }
+                    }
+                    if err_count != 1 {
+                        fails.push("FAIL generate_composed: duplicate Error declarations")
+                    }
+                } else {
+                    fails.push("FAIL generate_composed: missing Error declaration")
+                }
+            }
+            .Err(err) => {
+                fails.push("FAIL generate_composed: failed: ${err.message}")
+            }
+        }
+        if fails.len() > 0 {
+            for i in 0..fails.len() {
+                std.sys.Stdio.write_out("${fails[i]}\n")?
+            }
+        }
+        assert fails.len() == 0
+    }
+}

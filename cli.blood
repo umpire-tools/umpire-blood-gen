@@ -3,6 +3,8 @@ namespace umpire_gen
 /// CliOptions is the parsed umbrella of CLI flags.
 pub struct CliOptions {
     pub input_path: str = ""
+    pub profile_path: str = ""
+    pub value_schema_path: str = ""
     pub output_dir: str = "."
     pub output_dir_set: bool = false
     pub output_file: Option<str> = .None
@@ -17,9 +19,15 @@ pub struct CliOptions {
 pub fn usage() -> str {
     let b = std.text.Builder.new()
     b.push_line("usage: umpire-blood-gen -i schema.umpire.json -ns name [-o ./out] [-output-file path] [-fields FieldsName] [-conditions ConditionsName]")
+    b.push_line("       umpire-blood-gen -profile profile.json -ns name [-o ./out] [-output-file path]")
+    b.push_line("       umpire-blood-gen -i schema.umpire.json -value-schema schema.json -ns name [-o ./out]")
     b.push_line("")
     b.push_line("Flags:")
     b.push_line("  -i <path>              input .umpire.json path (use - for stdin)")
+    b.push_line("  -profile <path>        JSON Schema Composition Profile v1 document (use - for stdin)")
+    b.push_line("  --profile <path>       alias for -profile")
+    b.push_line("  -value-schema <path>   value-schema document for composed mode (with -i)")
+    b.push_line("  --value-schema <path>  alias for -value-schema")
     b.push_line("  -o <dir>               output directory (default .)")
     b.push_line("  -output-file <path>    exact output file path (overrides -o + derived name)")
     b.push_line("  -ns <name>             Blood namespace for the generated file")
@@ -106,10 +114,16 @@ priv fn is_value_flag(name: str) -> bool {
         || name == "--fields"
         || name == "-conditions"
         || name == "--conditions"
+        || name == "-profile"
+        || name == "--profile"
+        || name == "-value-schema"
+        || name == "--value-schema"
 }
 
 pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
     let input_path: str = ""
+    let profile_path: str = ""
+    let value_schema_path: str = ""
     let output_dir: str = "."
     let output_dir_set: bool = false
     let output_file: Option<str> = .None
@@ -137,6 +151,10 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
         }
         if name == "-i" || name == "--i" || name == "--input" {
             input_path = value
+        } else if name == "-profile" || name == "--profile" {
+            profile_path = value
+        } else if name == "-value-schema" || name == "--value-schema" {
+            value_schema_path = value
         } else if name == "-o" || name == "--o" {
             output_dir = value
             output_dir_set = true
@@ -151,8 +169,11 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
         }
         i += 1
     }
-    if input_path.len() == 0 {
-        return .Err("missing required flag: -i")
+    if input_path.len() == 0 && profile_path.len() == 0 {
+        return .Err("missing required flag: -i (or -profile)")
+    }
+    if input_path.len() == 0 && value_schema_path.len() > 0 {
+        return .Err("missing required flag: -i (composed mode needs the umpire document)")
     }
     if ns.len() == 0 {
         return .Err("missing required flag: -ns (--namespace / -pkg)")
@@ -160,7 +181,8 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
     if !valid_namespace(ns.clone()) {
         return .Err("invalid namespace \"$ns\": expected dot-separated Blood identifiers")
     }
-    let stem: str = strip_known_suffix(base_name(input_path.clone()))
+    let stem_source: str = if profile_path.len() > 0 { profile_path.clone() } else { input_path.clone() }
+    let stem: str = strip_known_suffix(base_name(stem_source.clone()))
     let schema_name: str = if stem.len() > 0 { safe_type(stem.clone()) } else { "Schema" }
     let snake_stem: str = if stem.len() > 0 {
         let s: str = to_snake(stem)
@@ -202,6 +224,8 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
     }
     .Ok(CliOptions {
         input_path: input_path,
+        profile_path: profile_path,
+        value_schema_path: value_schema_path,
         output_dir: output_dir,
         output_dir_set: output_dir_set,
         output_file: output_file,
@@ -215,7 +239,8 @@ pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
 }
 
 pub fn writes_stdout(opts: CliOptions) -> bool {
-    opts.input_path == "-" && opts.output_file is .None && !opts.output_dir_set
+    let primary: str = if opts.profile_path.len() > 0 { opts.profile_path.clone() } else { opts.input_path.clone() }
+    primary == "-" && opts.output_file is .None && !opts.output_dir_set
 }
 
 pub fn default_output_name(opts: CliOptions) -> str {

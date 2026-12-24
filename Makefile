@@ -24,6 +24,10 @@ build:
 check:
 	blood check && blood lint
 
+.PHONY: release
+release:
+	./scripts/release.sh $(VERSION)
+
 .PHONY: spec-sync
 spec-sync: spec/.synced-at-version
 

@@ -339,21 +339,21 @@ priv fn pf_run_positive_fixture(
     repo_root: str,
     entry: std.json.Value,
 ) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let id: str = conf_string_field(entry.clone(), "id")
+    let id: str = conf_string_field(entry, "id")
     let path: str = conf_string_field(entry, "path")
-    let fixture_path: str = std.path.join(base_dir.clone(), path)
-    let fixture_text: str = std.sys.Fs.read_text(fixture_path.clone())?
+    let fixture_path: str = std.path.join(base_dir, path)
+    let fixture_text: str = std.sys.Fs.read_text(fixture_path)?
     let fixture_val: std.json.Value = std.json.Value.parse(fixture_text)?
     let profile_val: std.json.Value = conf_value_field(fixture_val, "profile") ?? .Null
     let profile_json: str = std.json.Value.encode(profile_val)
-    let schema_name: str = safe_type(id.clone())
+    let schema_name: str = safe_type(id)
     let cfg: Config = Config {
         namespace_name: "fixture_pkg",
         schema_name: schema_name.clone(),
         fields_name: .None,
         conditions_name: .None,
     }
-    let gen: Result<str, ProfileError> = try generate_profile(profile_json.clone(), cfg)
+    let gen: Result<str, ProfileError> = try generate_profile(profile_json, cfg)
     if gen is .Err(err) {
         return .Some("FAIL $id: generate_profile failed: ${err.message}")
     }
@@ -364,32 +364,32 @@ priv fn pf_run_positive_fixture(
     let fields_name: str = "${schema_name}Fields"
     let cond_name: str = "${schema_name}Conditions"
     let avail_name: str = "${schema_name}Availability"
-    let snake: str = if to_snake(schema_name.clone()).len() > 0 {
-        to_snake(schema_name.clone())
+    let snake: str = if to_snake(schema_name).len() > 0 {
+        to_snake(schema_name)
     } else {
         "schema"
     }
     let umpire_val: std.json.Value = conf_value_field(profile_val, "umpire") ?? .Null
     let umpire_json: str = std.json.Value.encode(umpire_val)
-    let parsed: Result<Schema, Error> = try parse_schema(umpire_json.clone())
+    let parsed: Result<Schema, Error> = try parse_schema(umpire_json)
     let use_regex: bool = match parsed {
         .Ok(schema) => schema_uses_regex(schema),
         .Err(_) => false,
     }
     let mut_main: str = pf_substitute_template(
         pf_runner_main_template(),
-        snake.clone(),
-        fields_name.clone(),
-        cond_name.clone(),
-        avail_name.clone(),
-        str_literal(fixture_path.clone()),
+        snake,
+        fields_name,
+        cond_name,
+        avail_name,
+        str_literal(fixture_path),
     )
     let td = std.r#test.TempDir.with_prefix("umpire-profile-conf")?
     defer std.r#test.TempDir.close_quiet(move td)
     let pkg_dir: str = td.join("pkg")?
-    pf_write_fixture_package(pkg_dir.clone(), source.clone(), mut_main, use_regex, repo_root)?
+    pf_write_fixture_package(pkg_dir, source.clone(), mut_main, use_regex, repo_root)?
     let out: std.sys.Output = pf_run_fixture_package(pkg_dir)?
-    if pf_output_is_ok(out.clone()) {
+    if pf_output_is_ok(out) {
         .None
     } else {
         .Some(pf_format_output_failure("profile fixture $id", out))
@@ -397,31 +397,31 @@ priv fn pf_run_positive_fixture(
 }
 
 priv fn pf_run_definition_failure(failure: std.json.Value) -> Option<str> {
-    let fid: str = conf_string_field(failure.clone(), "id")
-    let expected_issues: std.json.Value = conf_value_field(failure.clone(), "expectedDefinitionIssues") ?? .Null
-    if !pf_expected_definition_issues_valid(expected_issues.clone()) {
+    let fid: str = conf_string_field(failure, "id")
+    let expected_issues: std.json.Value = conf_value_field(failure, "expectedDefinitionIssues") ?? .Null
+    if !pf_expected_definition_issues_valid(expected_issues) {
         return .Some("FAIL $fid: malformed expectedDefinitionIssues (must be a non-empty list of {code, path})")
     }
-    let profile_val: std.json.Value = conf_value_field(failure.clone(), "profile") ?? .Null
+    let profile_val: std.json.Value = conf_value_field(failure, "profile") ?? .Null
     let profile_json: str = std.json.Value.encode(profile_val)
     let cfg: Config = Config {
         namespace_name: "fixture_pkg",
-        schema_name: safe_type(fid.clone()),
+        schema_name: safe_type(fid),
         fields_name: .None,
         conditions_name: .None,
     }
-    let gen: Result<str, ProfileError> = try generate_profile(profile_json.clone(), cfg)
+    let gen: Result<str, ProfileError> = try generate_profile(profile_json, cfg)
     match gen {
         .Ok(_) => {
             .Some("FAIL $fid: expected generate_profile to fail closed, but it succeeded")
         }
         .Err(err) => {
-            if pf_definition_issues_match(err.issues.clone(), expected_issues.clone()) {
+            if pf_definition_issues_match(err.issues.clone(), expected_issues) {
                 .None
             } else {
                 let b = std.text.Builder.new()
                 b.push_str("FAIL $fid: definition issues mismatch\n  expected: ")
-                b.push_str(std.json.Value.encode(expected_issues.clone()))
+                b.push_str(std.json.Value.encode(expected_issues))
                 b.push_str("\n  actual:   [")
                 for i in 0..err.issues.len() {
                     if i > 0 {
@@ -444,14 +444,14 @@ test "profile v1 conformance" {
         let index_text: str = std.sys.Fs.read_text("$base/index.json")?
         let index_val: std.json.Value = std.json.Value.parse(index_text)?
         let fails: Vec<str> = []
-        if !conf_version_is_one(index_val.clone()) {
+        if !conf_version_is_one(index_val) {
             fails.push("FAIL profile conformance index: fixtureVersion must be 1")
         }
         let positive_fixtures: u64 = 0
         let positive_passed: u64 = 0
         let positive_cases: u64 = 0
         let positive_cases_passed: u64 = 0
-        if conf_value_field(index_val.clone(), "fixtures") is .Some(fv) {
+        if conf_value_field(index_val, "fixtures") is .Some(fv) {
             if fv is .List { items: fitems } {
                 if fitems.len() == 0 {
                     fails.push("FAIL profile conformance index: fixtures must not be empty")
@@ -460,14 +460,14 @@ test "profile v1 conformance" {
                 for i in 0..fview.len() {
                     let entry: std.json.Value = fview[i].clone()
                     positive_fixtures += 1
-                    let fixture_id: str = conf_string_field(entry.clone(), "id")
-                    let fixture_text: str = std.sys.Fs.read_text(std.path.join(base, conf_string_field(entry.clone(), "path")))?
+                    let fixture_id: str = conf_string_field(entry, "id")
+                    let fixture_text: str = std.sys.Fs.read_text(std.path.join(base, conf_string_field(entry, "path")))?
                     let fixture_val: std.json.Value = std.json.Value.parse(fixture_text)?
-                    if !conf_version_is_one(fixture_val.clone()) {
+                    if !conf_version_is_one(fixture_val) {
                         fails.push("FAIL fixture $fixture_id: fixtureVersion must be 1")
                     }
                     let case_count: u64 = 0
-                    if conf_value_field(fixture_val.clone(), "cases") is .Some(cv) {
+                    if conf_value_field(fixture_val, "cases") is .Some(cv) {
                         if cv is .List { items: citems } {
                             case_count = citems.len()
                         } else {
@@ -496,7 +496,7 @@ test "profile v1 conformance" {
         }
         let failure_cases: u64 = 0
         let failure_passed: u64 = 0
-        if conf_value_field(index_val.clone(), "failures") is .Some(ffv) {
+        if conf_value_field(index_val, "failures") is .Some(ffv) {
             if ffv is .List { items: ff_items } {
                 if ff_items.len() == 0 {
                     fails.push("FAIL profile conformance index: failures must not be empty")
@@ -504,10 +504,10 @@ test "profile v1 conformance" {
                 let ffview = ff_items.view_of()
                 for i in 0..ffview.len() {
                     let fentry: std.json.Value = ffview[i].clone()
-                    let failures_id: str = conf_string_field(fentry.clone(), "id")
-                    let failures_text: str = std.sys.Fs.read_text(std.path.join(base, conf_string_field(fentry.clone(), "path")))?
+                    let failures_id: str = conf_string_field(fentry, "id")
+                    let failures_text: str = std.sys.Fs.read_text(std.path.join(base, conf_string_field(fentry, "path")))?
                     let failures_val: std.json.Value = std.json.Value.parse(failures_text)?
-                    if conf_value_field(failures_val.clone(), "failures") is .Some(fcases) {
+                    if conf_value_field(failures_val, "failures") is .Some(fcases) {
                         if fcases is .List { items: fcase_items } {
                             if fcase_items.len() == 0 {
                                 fails.push("FAIL $failures_id: failures must not be empty")
@@ -602,7 +602,7 @@ test "profile parse errors and composed mode" {
         // validation, while a well-formed pair parses with zero issues.
         let umpire: str = r#"{"version":1,"fields":{"name":{"isEmpty":"string"}},"rules":[]}"#
         let vs: str = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string","minLength":1}},"required":["name"],"additionalProperties":false}"#
-        let res: Result<ProfileResult, Error> = try parse_composed(umpire.clone(), vs.clone())
+        let res: Result<ProfileResult, Error> = try parse_composed(umpire, vs)
         match res {
             .Ok(r) => {
                 if r.issues.len() > 0 {
@@ -620,7 +620,7 @@ test "profile parse errors and composed mode" {
             fields_name: .None,
             conditions_name: .None,
         }
-        let gen: Result<str, ProfileError> = try generate_composed(umpire.clone(), vs.clone(), cfg)
+        let gen: Result<str, ProfileError> = try generate_composed(umpire, vs, cfg)
         match gen {
             .Ok(src) => {
                 if !src.contains("pub struct ComposedFields") || !src.contains("validate_composed_json") || !src.contains("decode_composed") {
@@ -660,7 +660,7 @@ test "profile definition issues match as a multiset" {
     ]
     let exp_aa: std.json.Value = std.json.Value.parse(r#"[{"code":"a","path":"/x"},{"code":"a","path":"/x"}]"#)?
     let exp_ab: std.json.Value = std.json.Value.parse(r#"[{"code":"a","path":"/x"},{"code":"b","path":"/x"}]"#)?
-    assert pf_definition_issues_match(actual.clone(), exp_aa)
+    assert pf_definition_issues_match(actual, exp_aa)
     assert !pf_definition_issues_match(actual, exp_ab)
     let bad_failure: std.json.Value = std.json.Value.parse(r#"{"id":"no-expected","profile":{}}"#)?
     match pf_run_definition_failure(bad_failure) {
@@ -782,12 +782,12 @@ test "zero-dependency profile exercises arrays, enums, names, and integer text" 
         let td = std.r#test.TempDir.with_prefix("umpire-zero-dep")?
         defer std.r#test.TempDir.close_quiet(move td)
         let pkg_dir: str = td.join("pkg")?
-        pf_write_fixture_package(pkg_dir.clone(), source, pf_zero_dep_main_source(), false, repo_root)?
+        pf_write_fixture_package(pkg_dir, source, pf_zero_dep_main_source(), false, repo_root)?
         let manifest: str = std.sys.Fs.read_text("$pkg_dir/package.blood")?
         assert !manifest.contains("deps")
         assert !std.sys.Fs.exists("$pkg_dir/package.lock")?
         let out: std.sys.Output = pf_run_fixture_package(pkg_dir)?
-        if !pf_output_is_ok(out.clone()) {
+        if !pf_output_is_ok(out) {
             std.sys.Stdio.write_out("${pf_format_output_failure("zero-dep profile", out)}\n")?
             assert false
         }
@@ -811,7 +811,7 @@ test "profile conformance runner passes prev and rejects malformed expectations"
         let base: str = std.r#test.TempDir.path(td)
         std.sys.write_text("$base/prev-fixture.json", pf_prev_fixture_json())?
         let prev_entry: std.json.Value = std.json.Value.parse(r#"{"id":"PrevFixture","path":"prev-fixture.json"}"#)?
-        let prev_detail: Option<str> = pf_run_positive_fixture(base.clone(), repo_root.clone(), prev_entry)?
+        let prev_detail: Option<str> = pf_run_positive_fixture(base, repo_root, prev_entry)?
         if prev_detail is .Some(d) {
             std.sys.Stdio.write_out("${d}\n")?
             assert false

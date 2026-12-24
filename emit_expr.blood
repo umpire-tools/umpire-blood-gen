@@ -35,8 +35,8 @@ priv fn emit_eq_expr(fi: FieldInfo, lit: Lit, has_lit: bool, mut needs: Needs) -
     let fref: str = "f.${fi.ident}"
     if fi.ftype.storage is .Value {
         needs.json_equal = true
-        let null_case: str = if has_lit && lit_is_null(lit.clone()) { "true" } else { "false" }
-        let lval: str = if has_lit { lit_value(lit.clone()) } else { "std.json.Value.Null" }
+        let null_case: str = if has_lit && lit_is_null(lit) { "true" } else { "false" }
+        let lval: str = if has_lit { lit_value(lit) } else { "std.json.Value.Null" }
         return "(match $fref { .None => $null_case, .Some(u_v) => u_json_equal(u_v, $lval) })"
     }
     if fi.ftype.storage is .Str {
@@ -179,7 +179,7 @@ priv fn emit_in_expr(fi: FieldInfo, lits: Vec<Lit>, mut needs: Needs) -> str {
         let parts: Vec<str> = []
         for i in 0..lits.len() {
             let lit: Lit = lits[i].clone()
-            if lit_is_null(lit.clone()) {
+            if lit_is_null(lit) {
                 null_match = true
             }
             parts.push("u_json_equal(u_v, ${lit_value(lit)})")
@@ -192,7 +192,7 @@ priv fn emit_in_expr(fi: FieldInfo, lits: Vec<Lit>, mut needs: Needs) -> str {
     let null_match: bool = false
     for i in 0..lits.len() {
         let lit: Lit = lits[i].clone()
-        if lit_is_null(lit.clone()) {
+        if lit_is_null(lit) {
             null_match = true
             continue
         }
@@ -303,7 +303,7 @@ priv fn emit_contains_expr(fi: FieldInfo, lit: Lit, mut needs: Needs) -> str {
 
 priv fn emit_cond_expr(ci: ConditionInfo, mut needs: Needs) -> str {
     let cref: str = "c.${ci.ident}"
-    let name_lit: str = str_literal(ci.json_name.clone())
+    let name_lit: str = str_literal(ci.json_name)
     if ci.ctype.storage is .Bool {
         needs.require_bool = true
         return "u_req_bool($cref, $name_lit)?"
@@ -326,7 +326,7 @@ priv fn emit_cond_expr(ci: ConditionInfo, mut needs: Needs) -> str {
 
 priv fn emit_cond_eq_expr(ci: ConditionInfo, lit: Lit, mut needs: Needs) -> str {
     let cref: str = "c.${ci.ident}"
-    let name_lit: str = str_literal(ci.json_name.clone())
+    let name_lit: str = str_literal(ci.json_name)
     if ci.ctype.storage is .VecStr {
         needs.require_vec_str = true
         return "({ let _u_c = u_req_vec_str($cref, $name_lit)?; false })"
@@ -359,7 +359,7 @@ priv fn emit_cond_eq_expr(ci: ConditionInfo, lit: Lit, mut needs: Needs) -> str 
 
 priv fn emit_cond_in_expr(ci: ConditionInfo, lits: Vec<Lit>, mut needs: Needs) -> str {
     let cref: str = "c.${ci.ident}"
-    let name_lit: str = str_literal(ci.json_name.clone())
+    let name_lit: str = str_literal(ci.json_name)
     if ci.ctype.storage is .VecStr {
         needs.require_vec_str = true
         return "({ let _u_c = u_req_vec_str($cref, $name_lit)?; false })"
@@ -406,7 +406,7 @@ priv fn emit_field_in_cond_expr(
 ) -> str {
     let fref: str = "f.${fi.ident}"
     let cref: str = "c.${ci.ident}"
-    let name_lit: str = str_literal(ci.json_name.clone())
+    let name_lit: str = str_literal(ci.json_name)
     if ci.ctype.storage is .VecStr {
         needs.require_vec_str = true
         if fi.ftype.storage.is_string() {
@@ -467,12 +467,12 @@ pub fn emit_expr(
         if e.exprs.len() == 0 {
             return "false"
         }
-        let child: str = emit_expr(e.exprs[0].clone(), fields.clone(), conds.clone(), mut needs)
+        let child: str = emit_expr(e.exprs[0].clone(), fields, conds, mut needs)
         return "!($child)"
     }
     if e.op == "eq" || e.op == "neq" {
-        if find_expr_field(fields.clone(), e.clone()) is .Some(fi) {
-            let eq: str = emit_eq_expr(fi, e.lit.clone(), e.has_lit, mut needs)
+        if find_expr_field(fields, e) is .Some(fi) {
+            let eq: str = emit_eq_expr(fi, e.lit, e.has_lit, mut needs)
             if e.op == "eq" {
                 return eq
             }
@@ -481,39 +481,39 @@ pub fn emit_expr(
         return "false"
     }
     if e.op == "gt" || e.op == "gte" || e.op == "lt" || e.op == "lte" {
-        if find_expr_field(fields.clone(), e.clone()) is .Some(fi) {
-            return emit_cmp_expr(fi, e.op.clone(), e.lit.clone())
+        if find_expr_field(fields, e) is .Some(fi) {
+            return emit_cmp_expr(fi, e.op, e.lit)
         }
         return "false"
     }
     if e.op == "present" {
-        if find_expr_field(fields.clone(), e.clone()) is .Some(fi) {
+        if find_expr_field(fields, e) is .Some(fi) {
             return "(f.${fi.ident} is .Some(_))"
         }
         return "false"
     }
     if e.op == "absent" {
-        if find_expr_field(fields.clone(), e.clone()) is .Some(fi) {
+        if find_expr_field(fields, e) is .Some(fi) {
             return "(f.${fi.ident} is .None)"
         }
         return "true"
     }
     if e.op == "truthy" {
-        if find_expr_field(fields.clone(), e.clone()) is .Some(fi) {
+        if find_expr_field(fields, e) is .Some(fi) {
             return emit_truthy_expr(fi, mut needs)
         }
         return "false"
     }
     if e.op == "falsy" {
-        if find_expr_field(fields.clone(), e.clone()) is .Some(fi) {
+        if find_expr_field(fields, e) is .Some(fi) {
             let t: str = emit_truthy_expr(fi, mut needs)
             return "!($t)"
         }
         return "true"
     }
     if e.op == "in" || e.op == "notIn" {
-        if find_expr_field(fields.clone(), e.clone()) is .Some(fi) {
-            let inside: str = emit_in_expr(fi, e.lits.clone(), mut needs)
+        if find_expr_field(fields, e) is .Some(fi) {
+            let inside: str = emit_in_expr(fi, e.lits, mut needs)
             if e.op == "in" {
                 return inside
             }
@@ -522,39 +522,39 @@ pub fn emit_expr(
         return if e.op == "in" { "false" } else { "true" }
     }
     if e.op == "contains" {
-        if find_expr_field(fields.clone(), e.clone()) is .Some(fi) {
-            return emit_contains_expr(fi, e.lit.clone(), mut needs)
+        if find_expr_field(fields, e) is .Some(fi) {
+            return emit_contains_expr(fi, e.lit, mut needs)
         }
         return "false"
     }
     if e.op == "cond" {
-        if find_condition(conds, e.condition.clone()) is .Some(ci) {
+        if find_condition(conds, e.condition) is .Some(ci) {
             return emit_cond_expr(ci, mut needs)
         }
         return "false"
     }
     if e.op == "condEq" {
-        if find_condition(conds, e.condition.clone()) is .Some(ci) {
-            return emit_cond_eq_expr(ci, e.lit.clone(), mut needs)
+        if find_condition(conds, e.condition) is .Some(ci) {
+            return emit_cond_eq_expr(ci, e.lit, mut needs)
         }
         return "false"
     }
     if e.op == "condIn" {
-        if find_condition(conds, e.condition.clone()) is .Some(ci) {
-            return emit_cond_in_expr(ci, e.lits.clone(), mut needs)
+        if find_condition(conds, e.condition) is .Some(ci) {
+            return emit_cond_in_expr(ci, e.lits, mut needs)
         }
         return "false"
     }
     if e.op == "fieldInCond" {
-        if find_expr_field(fields.clone(), e.clone()) is .Some(fi) {
-            if find_condition(conds, e.condition.clone()) is .Some(ci) {
+        if find_expr_field(fields, e) is .Some(fi) {
+            if find_condition(conds, e.condition) is .Some(ci) {
                 return emit_field_in_cond_expr(fi, ci, mut needs)
             }
         }
         return "false"
     }
     if e.op == "check" {
-        if find_expr_field(fields.clone(), e.clone()) is .Some(fi) {
+        if find_expr_field(fields, e) is .Some(fi) {
             if e.check is .Some(spec) {
                 return emit_check_option_expr(fi.ftype, "f.${fi.ident}", spec, mut needs)
             }

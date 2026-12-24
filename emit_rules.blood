@@ -191,8 +191,8 @@ priv fn emit_requires_rule(
         let d: Dep = rule.deps[i].clone()
         mut_di += 1
         let dep_ok_expr: str = if d.field is .Some(df) {
-            if find_field(fields, df.clone()) is .Some(di) {
-                let dep_pos: u64 = topo_pos_of(fields, topo_pos, df.clone())
+            if find_field(fields, df) is .Some(di) {
+                let dep_pos: u64 = topo_pos_of(fields, topo_pos, df)
                 if df == target_field || dep_pos >= target_pos {
                     "u_sat_${di.ident}(f.${di.ident})"
                 } else {
@@ -273,7 +273,7 @@ pub fn emit_rule_eval(
         let reason_var: str = "${rid}_reason"
         let reasons_var: str = "${rid}_reasons"
         out.line("let $pass_var: bool = $expr")
-        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(resolved.clone())} }")
+        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(resolved)} }")
         out.line("let $reasons_var: Vec<str> = if $pass_var { [] } else { ${reasons_vec_literal(resolved)} }")
         return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
     }
@@ -288,21 +288,21 @@ pub fn emit_rule_eval(
         let reason_var: str = "${rid}_reason"
         let reasons_var: str = "${rid}_reasons"
         out.line("let $pass_var: bool = true")
-        if find_field(fields.clone(), target_field.clone()) is .Some(fi) {
+        if find_field(fields, target_field) is .Some(fi) {
             out.line("if u_sat_${fi.ident}(f.${fi.ident}) {")
             out.indent += 1
             out.line("$pass_var = $expr")
             out.indent -= 1
             out.line("}")
         }
-        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(resolved.clone())} }")
+        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(resolved)} }")
         out.line("let $reasons_var: Vec<str> = if $pass_var { [] } else { ${reasons_vec_literal(resolved)} }")
         return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
     }
     if rule.kind == "disables" {
         let active_var: str = "${rid}_active"
         if rule.source is .Some(src) {
-            if find_field(fields.clone(), src.clone()) is .Some(si) {
+            if find_field(fields, src) is .Some(si) {
                 out.line("let $active_var: bool = u_sat_${si.ident}(f.${si.ident})")
             } else {
                 out.line("let $active_var: bool = false")
@@ -323,7 +323,7 @@ pub fn emit_rule_eval(
         }
         let resolved: str = if rule.has_reason { "${rule.reason}" } else { fallback }
         out.line("let $pass_var: bool = !$active_var")
-        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(resolved.clone())} }")
+        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(resolved)} }")
         out.line("let $reasons_var: Vec<str> = if $pass_var { [] } else { ${reasons_vec_literal(resolved)} }")
         return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
     }
@@ -331,7 +331,7 @@ pub fn emit_rule_eval(
         let pass_var: str = "${rid}_pass"
         let reason_var: str = "${rid}_reason"
         let reasons_var: str = "${rid}_reasons"
-        let active_var: str = if find_oneof(oneofs.clone(), rule.oneof_id) is .Some(oi) {
+        let active_var: str = if find_oneof(oneofs, rule.oneof_id) is .Some(oi) {
             oi.active
         } else {
             ""
@@ -380,11 +380,11 @@ pub fn emit_rule_eval(
         let mut_resolved: str = if rule.has_reason && rule.reason.len() > 0 {
             rule.reason.clone()
         } else {
-            let d: str = checkop_default_reason(spec.clone())
+            let d: str = checkop_default_reason(spec)
             if d.len() > 0 { d } else { "Invalid value" }
         }
         out.line("let $pass_var: bool = true")
-        if find_field(fields.clone(), target_field.clone()) is .Some(fi) {
+        if find_field(fields, target_field) is .Some(fi) {
             let check_expr: str = emit_check_option_expr(fi.ftype, "f.${fi.ident}", spec, mut needs)
             out.line("if u_sat_${fi.ident}(f.${fi.ident}) {")
             out.indent += 1
@@ -392,7 +392,7 @@ pub fn emit_rule_eval(
             out.indent -= 1
             out.line("}")
         }
-        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(mut_resolved.clone())} }")
+        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(mut_resolved)} }")
         out.line("let $reasons_var: Vec<str> = if $pass_var { [] } else { ${reasons_vec_literal(mut_resolved)} }")
         return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
     }

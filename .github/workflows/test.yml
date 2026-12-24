@@ -21,12 +21,15 @@ jobs:
 
       - name: Install Blood
         run: |
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh --version 0.0.21
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.21
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Verify Blood
         run: blood --version
+
+      - name: Fetch Blood packages
+        run: blood pkg fetch
 
       - name: Sync spec fixtures
         run: make spec-sync

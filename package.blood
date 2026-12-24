@@ -1,6 +1,6 @@
 Package {
     name: "umpire_gen"
-    version: "0.0.1"
+    version: "0.0.2"
     entry: "umpire_gen.main"
     deps: [Dep { name: "regex", source: .Blood }]
 }

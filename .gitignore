@@ -1,0 +1,15 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+
+# Built binary
+umpire-blood-gen
+
+# Synced conformance fixtures (make spec-sync)
+spec/
+/umpire_gen

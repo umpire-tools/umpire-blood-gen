@@ -1,0 +1,236 @@
+namespace umpire_gen
+
+/// expr_check_field mirrors the runtime's single-field informational edge: it
+/// names the one field an expression checks, or "" when it checks zero or
+/// several.
+pub fn expr_check_field(e: Expr) -> str {
+    if e.op == "and" || e.op == "or" {
+        let found: str = ""
+        let multiple: bool = false
+        for i in 0..e.exprs.len() {
+            let cf: str = expr_check_field(e.exprs[i].clone())
+            if cf.len() > 0 {
+                if found.len() == 0 {
+                    found = cf.clone()
+                } else if found != cf {
+                    multiple = true
+                }
+            }
+        }
+        if multiple {
+            return ""
+        }
+        return found
+    }
+    if e.op == "not" {
+        if e.exprs.len() > 0 {
+            return expr_check_field(e.exprs[0].clone()).clone()
+        }
+        return ""
+    }
+    if e.op == "cond" || e.op == "condEq" || e.op == "condIn" {
+        return ""
+    }
+    return e.field.clone()
+}
+
+priv fn append_unique(mut out: Vec<str>, items: Vec<str>) {
+    for i in 0..items.len() {
+        if !out.contains(items[i].clone()) {
+            out.push(items[i].clone())
+        }
+    }
+}
+
+/// rule_ordering_sources returns the fields that must be evaluated before the
+/// rule's targets.
+pub fn rule_ordering_sources(r: Rule) -> Vec<str> {
+    if r.kind == "oneOf" || r.kind == "enabledWhen" || r.kind == "fairWhen" {
+        return []
+    }
+    if r.kind == "requires" {
+        let out: Vec<str> = []
+        for i in 0..r.deps.len() {
+            let d: Dep = r.deps[i].clone()
+            if d.field.len() > 0 {
+                if !out.contains(d.field.clone()) {
+                    out.push(d.field.clone())
+                }
+            } else if d.expr is .Some(e) {
+                let cf: str = expr_check_field(e)
+                if cf.len() > 0 && !out.contains(cf.clone()) {
+                    out.push(cf)
+                }
+            }
+        }
+        return out
+    }
+    if r.kind == "disables" {
+        let out: Vec<str> = []
+        if r.source.len() > 0 {
+            out.push(r.source.clone())
+        } else if r.expr is .Some(e) {
+            let cf: str = expr_check_field(e)
+            if cf.len() > 0 {
+                out.push(cf)
+            }
+        }
+        return out
+    }
+    if r.kind == "check" {
+        if r.targets.len() > 0 {
+            return [r.targets[0].clone()]
+        }
+        return []
+    }
+    if r.kind == "anyOf" {
+        let out: Vec<str> = []
+        for i in 0..r.inner.len() {
+            let child: Vec<str> = rule_ordering_sources(r.inner[i].clone())
+            append_unique(mut out, child)
+        }
+        return out
+    }
+    if r.kind == "eitherOf" {
+        let out: Vec<str> = []
+        for i in 0..r.branch_rules.len() {
+            for j in 0..r.branch_rules[i].rules.len() {
+                let child: Vec<str> = rule_ordering_sources(r.branch_rules[i].rules[j].clone())
+                append_unique(mut out, child)
+            }
+        }
+        return out
+    }
+    []
+}
+
+priv fn dfs_cycle(
+    node: u64,
+    adj: Vec<Vec<u64>>,
+    mut visited: Vec<bool>,
+    mut active: Vec<bool>,
+    mut path: Vec<u64>,
+) -> Option<Vec<u64>> {
+    visited[node] = true
+    active[node] = true
+    path.push(node)
+    for i in 0..adj[node].len() {
+        let next: u64 = adj[node][i]
+        if !visited[next] {
+            if dfs_cycle(next, adj, mut visited, mut active, mut path) is .Some(c) {
+                return .Some(c)
+            }
+        } else if active[next] {
+            let start: u64 = 0
+            let found: bool = false
+            for j in 0..path.len() {
+                if !found && path[j] == next {
+                    start = j
+                    found = true
+                }
+            }
+            let cyc: Vec<u64> = []
+            for j in start..path.len() {
+                cyc.push(path[j])
+            }
+            cyc.push(next)
+            return .Some(cyc)
+        }
+    }
+    if path.len() > 0 {
+        let last: u64 = path.len() - 1
+        path.truncate(last)
+    }
+    active[node] = false
+    .None
+}
+
+/// compute_topo returns field evaluation order, rejecting dependency cycles.
+pub fn compute_topo(schema: Schema) -> Vec<str> fails { Error } {
+    let n: u64 = schema.fields.len()
+    let adj: Vec<Vec<u64>> = []
+    let incoming: Vec<u64> = []
+    let seen: Vec<str> = []
+    for i in 0..n {
+        adj.push([])
+        incoming.push(0)
+    }
+    for ri in 0..schema.rules.len() {
+        let rule: Rule = schema.rules[ri].clone()
+        if rule.kind == "oneOf" {
+            continue
+        }
+        let sources: Vec<str> = rule_ordering_sources(rule.clone())
+        for si in 0..sources.len() {
+            let source: str = sources[si].clone()
+            for ti in 0..rule.targets.len() {
+                let target: str = rule.targets[ti].clone()
+                if source == target {
+                    continue
+                }
+                let src_idx: Option<u64> = field_position_by_name(schema, source)
+                let tgt_idx: Option<u64> = field_position_by_name(schema, target)
+                if src_idx is .Some(si2) && tgt_idx is .Some(ti2) {
+                    let key: str = "${source}|${target}|${rule.kind}"
+                    if !seen.contains(key.clone()) {
+                        seen.push(key)
+                        adj[si2].push(ti2)
+                        incoming[ti2] += 1
+                    }
+                }
+            }
+        }
+    }
+
+    let queue: Vec<u64> = []
+    for i in 0..n {
+        if incoming[i] == 0 {
+            queue.push(i)
+        }
+    }
+    let order: Vec<str> = []
+    let qi: u64 = 0
+    while qi < queue.len() {
+        let node: u64 = queue[qi]
+        order.push(schema.fields[node].name.clone())
+        for j in 0..adj[node].len() {
+            let next: u64 = adj[node][j]
+            incoming[next] -= 1
+            if incoming[next] == 0 {
+                queue.push(next)
+            }
+        }
+        qi += 1
+    }
+    if order.len() != n {
+        let visited: Vec<bool> = []
+        let active: Vec<bool> = []
+        for i in 0..n {
+            visited.push(false)
+            active.push(false)
+        }
+        let path: Vec<u64> = []
+        for i in 0..n {
+            if !visited[i] {
+                if dfs_cycle(i, adj.clone(), mut visited, mut active, mut path) is .Some(cyc) {
+                    let names: Vec<str> = []
+                    for j in 0..cyc.len() {
+                        names.push(schema.fields[cyc[j]].name.clone())
+                    }
+                    fail Error { message: "Cycle detected: ${std.text.join(names, " -> ")}" }
+                }
+            }
+        }
+        fail Error { message: "Cycle detected in field dependency graph" }
+    }
+    order
+}
+
+priv fn field_position_by_name(schema: Schema, name: str) -> Option<u64> {
+    for i in 0..schema.fields.len() {
+        if schema.fields[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}

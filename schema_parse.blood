@@ -1,0 +1,974 @@
+namespace umpire_gen
+
+priv fn obj_get(obj: std.json.Value, key: str) -> Option<std.json.Value> {
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                return .Some(values[i].clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn opt_str(v: Option<std.json.Value>) -> Option<str> {
+    if v is .Some(raw) {
+        if raw is .Str { value: s } {
+            return .Some(s.clone())
+        }
+    }
+    .None
+}
+
+priv fn value_is_primitive(v: std.json.Value) -> bool {
+    v.is_null() || v.is_bool() || v.is_number() || v.is_str()
+}
+
+priv fn lit_from_value(v: std.json.Value) -> Lit {
+    let num: f64 = v.as_f64() ?? 0.0
+    match v {
+        .Null => .Null
+        .Bool { value: b } => .Bool { value: b }
+        .Number { .. } => .Num { value: num }
+        .Str { value: s } => .Str { value: s.clone() }
+        _ => .Null
+    }
+}
+
+priv fn check_closed(obj: std.json.Value, allowed: Vec<str>, context: str) fails { Error } {
+    if obj is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let key: str = keys[i].clone()
+            if !allowed.contains(key.clone()) {
+                fail Error { message: "${context} has unexpected member \"$key\"" }
+            }
+        }
+    }
+}
+
+priv fn require_string_member(obj: std.json.Value, key: str, context: str) -> str fails { Error } {
+    if opt_str(obj_get(obj, key.clone())) is .Some(s) {
+        return s
+    }
+    fail Error { message: "${context} must be a string" }
+}
+
+priv fn optional_reason(obj: std.json.Value) -> (bool, str) fails { Error } {
+    if obj_get(obj, "reason") is .Some(rv) {
+        if opt_str(.Some(rv.clone())) is .Some(s) {
+            return (true, s)
+        }
+        fail Error { message: "reason must be a string" }
+    }
+    (false, "")
+}
+
+priv fn parse_string_array(v: std.json.Value, context: str) -> Vec<str> fails { Error } {
+    if !(v is .List) {
+        fail Error { message: "${context} must be an array of strings" }
+    }
+    let out: Vec<str> = []
+    if v is .List { items: vals } {
+        for i in 0..vals.len() {
+            if opt_str(.Some(vals[i].clone())) is .Some(s) {
+                out.push(s)
+            } else {
+                fail Error { message: "${context} must be an array of strings" }
+            }
+        }
+    }
+    out
+}
+
+priv fn parse_primitive_array(v: std.json.Value, context: str) -> Vec<Lit> fails { Error } {
+    if !(v is .List) {
+        fail Error { message: "${context} must be an array of JSON primitives" }
+    }
+    let out: Vec<Lit> = []
+    if v is .List { items: vals } {
+        for i in 0..vals.len() {
+            let item: std.json.Value = vals[i].clone()
+            if !value_is_primitive(item.clone()) {
+                fail Error { message: "${context} must be an array of JSON primitives" }
+            }
+            out.push(lit_from_value(item))
+        }
+    }
+    out
+}
+
+priv fn validate_regex_pattern(pattern: str) fails { Error } {
+    try {
+        let _m = regex.Matcher.compile(pattern, regex.CompileOptions { })?;
+        ()
+    } catch {
+        regex.Refused { .. } => fail Error { message: "Invalid regex pattern \"$pattern\"" }
+    }
+}
+
+priv fn validate_check_params(
+    op: str,
+    has_pattern: bool,
+    pattern: str,
+    has_value: bool,
+    value: f64,
+    has_min: bool,
+    min: f64,
+    has_max: bool,
+    max: f64,
+) -> CheckSpec fails { Error } {
+    if op == "email" || op == "url" || op == "integer" {
+        if has_pattern || has_value || has_min || has_max {
+            fail Error { message: "validator $op has invalid members" }
+        }
+        return CheckSpec { op: op.clone() }
+    }
+    if op == "matches" {
+        if has_value || has_min || has_max {
+            fail Error { message: "validator matches has invalid members" }
+        }
+        if !has_pattern {
+            fail Error { message: "validator matches requires pattern" }
+        }
+        validate_regex_pattern(pattern.clone())?
+        return CheckSpec { op: op.clone(), pattern: pattern.clone(), has_pattern: true }
+    }
+    if op == "minLength" || op == "maxLength" || op == "min" || op == "max" {
+        if has_pattern || has_min || has_max {
+            fail Error { message: "validator $op has invalid members" }
+        }
+        if !has_value {
+            fail Error { message: "validator $op requires value" }
+        }
+        return CheckSpec { op: op.clone(), value: value, has_value: true }
+    }
+    if op == "range" {
+        if has_pattern || has_value {
+            fail Error { message: "validator range has invalid members" }
+        }
+        if !has_min || !has_max {
+            fail Error { message: "validator range requires min and max" }
+        }
+        return CheckSpec { op: op.clone(), min: min, has_min: true, max: max, has_max: true }
+    }
+    fail Error { message: "unsupported validator op \"$op\"" }
+}
+
+priv fn read_check_params(obj: std.json.Value, op: str) -> CheckSpec fails { Error } {
+    let has_pattern: bool = obj_get(obj, "pattern") is .Some(_)
+    let pattern: str = opt_str(obj_get(obj, "pattern")) ?? ""
+    let has_value: bool = obj_get(obj, "value") is .Some(_)
+    let value: f64 = if obj_get(obj, "value") is .Some(v) { v.as_f64() ?? 0.0 } else { 0.0 }
+    let has_min: bool = obj_get(obj, "min") is .Some(_)
+    let min: f64 = if obj_get(obj, "min") is .Some(v) { v.as_f64() ?? 0.0 } else { 0.0 }
+    let has_max: bool = obj_get(obj, "max") is .Some(_)
+    let max: f64 = if obj_get(obj, "max") is .Some(v) { v.as_f64() ?? 0.0 } else { 0.0 }
+    validate_check_params(
+        op,
+        has_pattern,
+        pattern,
+        has_value,
+        value,
+        has_min,
+        min,
+        has_max,
+        max,
+    )?
+}
+
+priv fn parse_validator_spec_value(v: std.json.Value, allow_error: bool) -> CheckSpec fails { Error } {
+    if !(v is .Object) {
+        fail Error { message: "Validator spec must be an object" }
+    }
+    let op: str = opt_str(obj_get(v, "op")) ?? ""
+    let allowed: Vec<str> = ["op"]
+    if op == "matches" {
+        allowed.push("pattern")
+    } else if op == "minLength" || op == "maxLength" || op == "min" || op == "max" {
+        allowed.push("value")
+    } else if op == "range" {
+        allowed.push("min")
+        allowed.push("max")
+    }
+    if allow_error {
+        allowed.push("error")
+    }
+    check_closed(v, allowed, "validator spec")?
+    if op.len() == 0 {
+        fail Error { message: "validator op is required" }
+    }
+    if obj_get(v, "pattern") is .Some(pv) && opt_str(.Some(pv.clone())) is .None {
+        fail Error { message: "Validator \"matches\" pattern must be a string" }
+    }
+    if obj_get(v, "value") is .Some(vv) && vv.as_f64() is .None {
+        fail Error { message: "Validator value must be a number" }
+    }
+    if obj_get(v, "min") is .Some(mv) && mv.as_f64() is .None {
+        fail Error { message: "Validator min must be a number" }
+    }
+    if obj_get(v, "max") is .Some(mv) && mv.as_f64() is .None {
+        fail Error { message: "Validator max must be a number" }
+    }
+    read_check_params(v, op)?
+}
+
+priv fn parse_check_rule_spec(rule: std.json.Value) -> CheckSpec fails { Error } {
+    let op: str = opt_str(obj_get(rule, "op")) ?? ""
+    if op.len() == 0 {
+        fail Error { message: "validator op is required" }
+    }
+    if obj_get(rule, "pattern") is .Some(pv) && opt_str(.Some(pv.clone())) is .None {
+        fail Error { message: "Validator \"matches\" pattern must be a string" }
+    }
+    if obj_get(rule, "value") is .Some(vv) && vv.as_f64() is .None {
+        fail Error { message: "Validator value must be a number" }
+    }
+    if obj_get(rule, "min") is .Some(mv) && mv.as_f64() is .None {
+        fail Error { message: "Validator min must be a number" }
+    }
+    if obj_get(rule, "max") is .Some(mv) && mv.as_f64() is .None {
+        fail Error { message: "Validator max must be a number" }
+    }
+    read_check_params(rule, op)?
+}
+
+priv fn parse_expr(v: std.json.Value) -> Expr fails { Error } {
+    if !(v is .Object) {
+        fail Error { message: "Expression must be an object" }
+    }
+    let op: str = opt_str(obj_get(v, "op")) ?? ""
+    if op.len() == 0 {
+        fail Error { message: "expression op is required" }
+    }
+    if op == "eq" || op == "neq" {
+        check_closed(v, ["op", "field", "value"], "expression")?
+        if opt_str(obj_get(v, "field")) is .None {
+            fail Error { message: "expression $op requires field and primitive value" }
+        }
+        if obj_get(v, "value") is .Some(val) && value_is_primitive(val.clone()) {
+            return Expr {
+                op: op,
+                field: opt_str(obj_get(v, "field")) ?? "",
+                lit: lit_from_value(val),
+                has_lit: true,
+            }
+        }
+        fail Error { message: "expression $op requires field and primitive value" }
+    }
+    if op == "gt" || op == "gte" || op == "lt" || op == "lte" {
+        check_closed(v, ["op", "field", "value"], "expression")?
+        let field: str = opt_str(obj_get(v, "field")) ?? ""
+        if field.len() == 0 {
+            fail Error { message: "expression $op requires field and numeric value" }
+        }
+        if obj_get(v, "value") is .Some(val) && val.as_f64() is .Some(n) {
+            return Expr {
+                op: op,
+                field: field,
+                lit: .Num { value: n },
+                has_lit: true,
+            }
+        }
+        fail Error { message: "expression $op requires field and numeric value" }
+    }
+    if op == "present" || op == "absent" || op == "truthy" || op == "falsy" {
+        check_closed(v, ["op", "field"], "expression")?
+        let field: str = opt_str(obj_get(v, "field")) ?? ""
+        if field.len() == 0 {
+            fail Error { message: "expression $op requires field" }
+        }
+        return Expr { op: op, field: field }
+    }
+    if op == "in" || op == "notIn" {
+        check_closed(v, ["op", "field", "values"], "expression")?
+        let field: str = opt_str(obj_get(v, "field")) ?? ""
+        if field.len() == 0 {
+            fail Error { message: "expression $op requires field" }
+        }
+        let values_val: std.json.Value = obj_get(v, "values") ?? .Null
+        let lits: Vec<Lit> = parse_primitive_array(values_val, "values")?
+        return Expr { op: op, field: field, lits: lits }
+    }
+    if op == "contains" {
+        check_closed(v, ["op", "field", "value"], "expression")?
+        let field: str = opt_str(obj_get(v, "field")) ?? ""
+        if field.len() == 0 {
+            fail Error { message: "expression contains requires field and primitive value" }
+        }
+        if obj_get(v, "value") is .Some(val) && value_is_primitive(val.clone()) {
+            return Expr {
+                op: op,
+                field: field,
+                lit: lit_from_value(val),
+                has_lit: true,
+            }
+        }
+        fail Error { message: "expression contains requires field and primitive value" }
+    }
+    if op == "cond" {
+        check_closed(v, ["op", "condition"], "expression")?
+        let condition: str = opt_str(obj_get(v, "condition")) ?? ""
+        if condition.len() == 0 {
+            fail Error { message: "expression cond requires condition" }
+        }
+        return Expr { op: op, condition: condition }
+    }
+    if op == "condEq" {
+        check_closed(v, ["op", "condition", "value"], "expression")?
+        let condition: str = opt_str(obj_get(v, "condition")) ?? ""
+        if condition.len() == 0 {
+            fail Error { message: "expression condEq requires condition and primitive value" }
+        }
+        if obj_get(v, "value") is .Some(val) && value_is_primitive(val.clone()) {
+            return Expr {
+                op: op,
+                condition: condition,
+                lit: lit_from_value(val),
+                has_lit: true,
+            }
+        }
+        fail Error { message: "expression condEq requires condition and primitive value" }
+    }
+    if op == "condIn" {
+        check_closed(v, ["op", "condition", "values"], "expression")?
+        let condition: str = opt_str(obj_get(v, "condition")) ?? ""
+        if condition.len() == 0 {
+            fail Error { message: "expression condIn requires condition" }
+        }
+        let values_val: std.json.Value = obj_get(v, "values") ?? .Null
+        let lits: Vec<Lit> = parse_primitive_array(values_val, "values")?
+        return Expr { op: op, condition: condition, lits: lits }
+    }
+    if op == "fieldInCond" {
+        check_closed(v, ["op", "field", "condition"], "expression")?
+        let field: str = opt_str(obj_get(v, "field")) ?? ""
+        let condition: str = opt_str(obj_get(v, "condition")) ?? ""
+        if field.len() == 0 || condition.len() == 0 {
+            fail Error { message: "expression fieldInCond requires field and condition" }
+        }
+        return Expr { op: op, field: field, condition: condition }
+    }
+    if op == "and" || op == "or" {
+        check_closed(v, ["op", "exprs"], "expression")?
+        let exprs_val: std.json.Value = obj_get(v, "exprs") ?? .Null
+        if !(exprs_val is .List) {
+            fail Error { message: "expression $op requires an exprs array" }
+        }
+        let children: Vec<Expr> = []
+        if exprs_val is .List { items: vals } {
+            for i in 0..vals.len() {
+                children.push(parse_expr(vals[i].clone())?)
+            }
+        }
+        return Expr { op: op, exprs: children }
+    }
+    if op == "not" {
+        check_closed(v, ["op", "expr"], "expression")?
+        if obj_get(v, "expr") is .None {
+            fail Error { message: "expression not requires expr" }
+        }
+        let inner: Expr = parse_expr(obj_get(v, "expr") ?? .Null)?
+        return Expr { op: op, exprs: [inner] }
+    }
+    if op == "check" {
+        check_closed(v, ["op", "field", "check"], "expression")?
+        let field: str = opt_str(obj_get(v, "field")) ?? ""
+        if field.len() == 0 {
+            fail Error { message: "expression check requires field" }
+        }
+        if obj_get(v, "check") is .None {
+            fail Error { message: "expression check requires validator" }
+        }
+        let spec: CheckSpec = parse_validator_spec_value(obj_get(v, "check") ?? .Null, false)?
+        return Expr { op: op, field: field, check: .Some(spec) }
+    }
+    fail Error { message: "Unknown expression op \"$op\"" }
+}
+
+priv fn unique_sorted_strings(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        if !out.contains(items[i].clone()) {
+            out.push(items[i].clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+priv fn same_strings(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn validate_composite_rules(label: str, rules: Vec<Rule>) fails { Error } {
+    if rules.len() == 0 {
+        fail Error { message: "${label} requires at least one rule" }
+    }
+    let first_targets: Vec<str> = unique_sorted_strings(rules[0].targets.clone())
+    let first_constraint: str = rules[0].constraint.clone()
+    for i in 1..rules.len() {
+        let targets: Vec<str> = unique_sorted_strings(rules[i].targets.clone())
+        if !same_strings(targets, first_targets) {
+            fail Error { message: "${label} rules must target the same fields" }
+        }
+        if rules[i].constraint != first_constraint {
+            fail Error { message: "${label} cannot mix fairness and availability rules" }
+        }
+    }
+}
+
+priv fn parse_rule(v: std.json.Value) -> Rule fails { Error } {
+    if !(v is .Object) {
+        fail Error { message: "Rule must be an object" }
+    }
+    let rule_type: str = opt_str(obj_get(v, "type")) ?? ""
+    if rule_type.len() == 0 {
+        fail Error { message: "rule type is required" }
+    }
+
+    if rule_type == "requires" {
+        check_closed(v, ["type", "field", "dependency", "dependencies", "when", "reason"], "requires rule")?
+        let field: str = opt_str(obj_get(v, "field")) ?? ""
+        if field.len() == 0 {
+            fail Error { message: "requires field is required" }
+        }
+        let (has_reason, reason) = optional_reason(v)?
+        let variants: u64 = 0
+        let deps: Vec<Dep> = []
+        if obj_get(v, "dependency") is .Some(dv) {
+            if opt_str(.Some(dv.clone())) is .Some(dep_name) {
+                variants += 1
+                deps.push(Dep { field: dep_name })
+            }
+        }
+        if obj_get(v, "dependencies") is .Some(deps_val) {
+            variants += 1
+            if !(deps_val is .List) {
+                fail Error { message: "dependencies must be an array" }
+            }
+            let count: u64 = if deps_val is .List { items: vals } { vals.len() } else { 0 }
+            if count == 0 {
+                fail Error { message: "dependencies must not be empty" }
+            }
+            if deps_val is .List { items: vals } {
+                for i in 0..vals.len() {
+                    let entry: std.json.Value = vals[i].clone()
+                    if opt_str(.Some(entry.clone())) is .Some(dep_name) {
+                        deps.push(Dep { field: dep_name })
+                    } else {
+                        let e: Expr = parse_expr(entry)?
+                        deps.push(Dep { expr: .Some(e) })
+                    }
+                }
+            }
+        }
+        if obj_get(v, "when") is .Some(wv) {
+            variants += 1
+            let e: Expr = parse_expr(wv)?
+            deps.push(Dep { expr: .Some(e) })
+        }
+        if variants != 1 {
+            fail Error { message: "requires rule needs exactly one dependency form" }
+        }
+        return Rule {
+            kind: "requires",
+            targets: [field],
+            constraint: "enabled",
+            has_reason: has_reason,
+            reason: reason,
+            deps: deps,
+        }
+    }
+
+    if rule_type == "enabledWhen" || rule_type == "fairWhen" {
+        check_closed(v, ["type", "field", "when", "reason"], "${rule_type} rule")?
+        let field: str = opt_str(obj_get(v, "field")) ?? ""
+        if field.len() == 0 {
+            fail Error { message: "${rule_type} field is required" }
+        }
+        if obj_get(v, "when") is .None {
+            fail Error { message: "${rule_type} when is required" }
+        }
+        let e: Expr = parse_expr(obj_get(v, "when") ?? .Null)?
+        let (has_reason, reason) = optional_reason(v)?
+        return Rule {
+            kind: rule_type.clone(),
+            targets: [field],
+            constraint: if rule_type == "fairWhen" { "fair" } else { "enabled" },
+            has_reason: has_reason,
+            reason: reason,
+            expr: .Some(e),
+        }
+    }
+
+    if rule_type == "disables" {
+        check_closed(v, ["type", "source", "when", "targets", "reason"], "disables rule")?
+        if obj_get(v, "targets") is .None {
+            fail Error { message: "targets is required" }
+        }
+        let targets: Vec<str> = parse_string_array(obj_get(v, "targets") ?? .Null, "targets")?
+        let (has_reason, reason) = optional_reason(v)?
+        let variants: u64 = 0
+        let source: str = ""
+        let expr: Option<Expr> = .None
+        if obj_get(v, "source") is .Some(sv) {
+            if opt_str(.Some(sv.clone())) is .Some(s) {
+                variants += 1
+                source = s
+            }
+        }
+        if obj_get(v, "when") is .Some(wv) {
+            variants += 1
+            expr = .Some(parse_expr(wv)?)
+        }
+        if variants != 1 {
+            fail Error { message: "disables rule needs source or when" }
+        }
+        return Rule {
+            kind: "disables",
+            targets: targets,
+            constraint: "enabled",
+            has_reason: has_reason,
+            reason: reason,
+            expr: expr,
+            source: source,
+        }
+    }
+
+    if rule_type == "oneOf" || rule_type == "eitherOf" {
+        check_closed(v, ["type", "group", "branches"], "${rule_type} rule")?
+        let group: str = opt_str(obj_get(v, "group")) ?? ""
+        if group.len() == 0 {
+            fail Error { message: "${rule_type} group is required" }
+        }
+        let branches_val: std.json.Value = obj_get(v, "branches") ?? .Null
+        if !(branches_val is .Object) {
+            fail Error { message: "${rule_type} branches is required" }
+        }
+        let branches: Vec<Branch> = []
+        let branch_rules: Vec<BranchRules> = []
+        let nested: Vec<Rule> = []
+        let branch_count: u64 = if branches_val is .Object { keys: _ks, .. } { _ks.len() } else { 0 }
+        if rule_type == "eitherOf" && branch_count == 0 {
+            fail Error { message: "eitherOf(\"$group\") requires at least one branch" }
+        }
+        if branches_val is .Object { keys: bkeys, values: bvals } {
+            for bi in 0..bkeys.len() {
+                let branch_name: str = bkeys[bi].clone()
+                let bval: std.json.Value = bvals[bi].clone()
+                if !(bval is .List) {
+                    fail Error { message: "branch must be an array" }
+                }
+                if rule_type == "oneOf" {
+                    let fields: Vec<str> = parse_string_array(bval, "branch fields")?
+                    branches.push(Branch { name: branch_name, fields: fields })
+                } else {
+                    let count: u64 = if bval is .List { items: vals } { vals.len() } else { 0 }
+                    if count == 0 {
+                        fail Error { message: "branch must not be empty" }
+                    }
+                    let rules: Vec<Rule> = []
+                    if bval is .List { items: vals } {
+                        for ri in 0..vals.len() {
+                            let child: Rule = parse_rule(vals[ri].clone())?
+                            nested.push(child.clone())
+                            rules.push(child)
+                        }
+                    }
+                    branch_rules.push(BranchRules { name: branch_name, rules: rules })
+                }
+            }
+        }
+        if rule_type == "oneOf" {
+            let targets: Vec<str> = []
+            for bi in 0..branches.len() {
+                for fi in 0..branches[bi].fields.len() {
+                    let f: str = branches[bi].fields[fi].clone()
+                    if !targets.contains(f.clone()) {
+                        targets.push(f)
+                    }
+                }
+            }
+            return Rule {
+                kind: "oneOf",
+                targets: targets,
+                constraint: "enabled",
+                group: group,
+                branches: branches,
+            }
+        }
+        validate_composite_rules("eitherOf(\"$group\")", nested.clone())?
+        let targets: Vec<str> = if nested.len() > 0 { nested[0].targets.clone() } else { [] }
+        let constraint: str = if nested.len() > 0 { nested[0].constraint.clone() } else { "enabled" }
+        return Rule {
+            kind: "eitherOf",
+            targets: targets,
+            constraint: constraint,
+            group: group,
+            branch_rules: branch_rules,
+        }
+    }
+
+    if rule_type == "anyOf" {
+        check_closed(v, ["type", "rules"], "anyOf rule")?
+        let rules_val: std.json.Value = obj_get(v, "rules") ?? .Null
+        if !(rules_val is .List) {
+            fail Error { message: "anyOf rules must not be empty" }
+        }
+        let count: u64 = if rules_val is .List { items: vals } { vals.len() } else { 0 }
+        if count == 0 {
+            fail Error { message: "anyOf rules must not be empty" }
+        }
+        let rules: Vec<Rule> = []
+        if rules_val is .List { items: vals } {
+            for i in 0..vals.len() {
+                rules.push(parse_rule(vals[i].clone())?)
+            }
+        }
+        validate_composite_rules("anyOf", rules.clone())?
+        let targets: Vec<str> = if rules.len() > 0 { rules[0].targets.clone() } else { [] }
+        let constraint: str = if rules.len() > 0 { rules[0].constraint.clone() } else { "enabled" }
+        return Rule {
+            kind: "anyOf",
+            targets: targets,
+            constraint: constraint,
+            inner: rules,
+        }
+    }
+
+    if rule_type == "check" {
+        check_closed(v, ["type", "field", "reason", "op", "pattern", "value", "min", "max"], "check rule")?
+        let field: str = opt_str(obj_get(v, "field")) ?? ""
+        if field.len() == 0 {
+            fail Error { message: "check field is required" }
+        }
+        let (has_reason, reason) = optional_reason(v)?
+        let spec: CheckSpec = parse_check_rule_spec(v)?
+        return Rule {
+            kind: "check",
+            targets: [field],
+            constraint: "fair",
+            has_reason: has_reason,
+            reason: reason,
+            check: .Some(spec),
+        }
+    }
+
+    fail Error { message: "Unknown rule type \"$rule_type\"" }
+}
+
+priv fn parse_field_def(name: str, v: std.json.Value) -> FieldDef fails { Error } {
+    if !(v is .Object) {
+        fail Error { message: "Field \"$name\" definition must be an object" }
+    }
+    check_closed(v, ["required", "default", "isEmpty"], "field definition for \"$name\"")?
+    let required: bool = false
+    if obj_get(v, "required") is .Some(rv) {
+        if rv.is_bool() {
+            if rv is .Bool { value: b } {
+                required = b
+            }
+        } else {
+            fail Error { message: "Field \"$name\" required must be a boolean when provided" }
+        }
+    }
+    if obj_get(v, "default") is .Some(dv) {
+        if !value_is_primitive(dv.clone()) {
+            fail Error { message: "Field \"$name\" has a non-serializable default value" }
+        }
+    }
+    let is_empty: Option<str> = .None
+    if obj_get(v, "isEmpty") is .Some(iv) {
+        if opt_str(.Some(iv.clone())) is .Some(s) {
+            if s == "string" || s == "number" || s == "boolean" || s == "array" || s == "object" || s == "present" {
+                is_empty = .Some(s)
+            } else {
+                fail Error { message: "Field \"$name\" isEmpty is invalid" }
+            }
+        } else {
+            fail Error { message: "Field \"$name\" isEmpty is invalid" }
+        }
+    }
+    FieldDef { name: name.clone(), required: required, is_empty: is_empty }
+}
+
+priv fn parse_condition_def(name: str, v: std.json.Value) -> ConditionDef fails { Error } {
+    if !(v is .Object) {
+        fail Error { message: "condition \"$name\" definition must be an object" }
+    }
+    check_closed(v, ["type", "description"], "condition definition")?
+    let cond_type: str = opt_str(obj_get(v, "type")) ?? ""
+    if !(cond_type == "boolean" || cond_type == "string" || cond_type == "number" || cond_type == "string[]" || cond_type == "number[]") {
+        fail Error { message: "condition \"$name\" must use a supported type" }
+    }
+    if obj_get(v, "description") is .Some(dv) {
+        if opt_str(.Some(dv.clone())) is .None {
+            fail Error { message: "condition \"$name\" description must be a string when provided" }
+        }
+    }
+    ConditionDef { name: name.clone(), cond_type: cond_type }
+}
+
+priv fn validate_expr_refs(schema: Schema, e: Expr) fails { Error } {
+    if e.field.len() > 0 && schema.field_index(e.field.clone()) is .None {
+        fail Error { message: "Unknown field \"${e.field}\" in expression" }
+    }
+    if e.condition.len() > 0 && schema.condition_index(e.condition.clone()) is .None {
+        fail Error { message: "Unknown condition \"${e.condition}\" in expression" }
+    }
+    if e.op == "fieldInCond" {
+        let cond_idx: Option<u64> = schema.condition_index(e.condition.clone())
+        if cond_idx is .Some(ci) {
+            let ctype: str = schema.conditions[ci].cond_type.clone()
+            if !(ctype == "string[]" || ctype == "number[]") {
+                fail Error { message: "\"fieldInCond\" requires an array condition, but \"${e.condition}\" is \"$ctype\"" }
+            }
+        }
+    }
+    if e.op == "in" || e.op == "notIn" || e.op == "fieldInCond" {
+        if schema.field_index(e.field.clone()) is .Some(fi) {
+            if schema.fields[fi].is_empty is .Some(strategy) && strategy == "array" {
+                fail Error { message: "\"${e.op}\" requires a scalar field; \"${e.field}\" is declared \"isEmpty\": \"array\"" }
+            }
+        }
+    }
+    if e.op == "contains" {
+        if schema.field_index(e.field.clone()) is .Some(fi) {
+            if schema.fields[fi].is_empty is .Some(strategy) {
+                if strategy == "string" || strategy == "number" || strategy == "boolean" || strategy == "object" {
+                    fail Error { message: "\"contains\" requires an array field; \"${e.field}\" is declared \"isEmpty\": \"$strategy\"" }
+                }
+            }
+        }
+    }
+    for i in 0..e.exprs.len() {
+        validate_expr_refs(schema, e.exprs[i].clone())?
+    }
+}
+
+priv fn validate_rule_refs(schema: Schema, r: Rule) fails { Error } {
+    for i in 0..r.targets.len() {
+        let target: str = r.targets[i].clone()
+        if schema.field_index(target.clone()) is .None {
+            fail Error { message: "Unknown field \"$target\" in ${r.kind} rule" }
+        }
+    }
+    if r.kind == "disables" && r.source.len() > 0 {
+        if schema.field_index(r.source.clone()) is .None {
+            fail Error { message: "Unknown field \"${r.source}\" in disables rule" }
+        }
+    }
+    for i in 0..r.deps.len() {
+        let d: Dep = r.deps[i].clone()
+        if d.field.len() > 0 {
+            if schema.field_index(d.field.clone()) is .None {
+                fail Error { message: "Unknown field \"${d.field}\" in requires rule" }
+            }
+        }
+        if d.expr is .Some(e) {
+            validate_expr_refs(schema, e)?
+        }
+    }
+    if r.expr is .Some(e) {
+        validate_expr_refs(schema, e)?
+    }
+    for i in 0..r.branches.len() {
+        for j in 0..r.branches[i].fields.len() {
+            let bf: str = r.branches[i].fields[j].clone()
+            if schema.field_index(bf.clone()) is .None {
+                fail Error { message: "Unknown field \"$bf\" in oneOf rule" }
+            }
+        }
+    }
+    for i in 0..r.inner.len() {
+        validate_rule_refs(schema, r.inner[i].clone())?
+    }
+    for i in 0..r.branch_rules.len() {
+        for j in 0..r.branch_rules[i].rules.len() {
+            validate_rule_refs(schema, r.branch_rules[i].rules[j].clone())?
+        }
+    }
+}
+
+priv fn validate_schema(schema: Schema) fails { Error } {
+    for i in 0..schema.rules.len() {
+        validate_rule_refs(schema, schema.rules[i].clone())?
+    }
+}
+
+priv fn parse_json_doc(schema_json: str) -> std.json.Value fails { Error } {
+    try {
+        let doc = std.json.Value.parse(schema_json)?
+        doc
+    } catch {
+        std.json.Bad { .. } => fail Error { message: "Invalid JSON in schema" }
+    }
+}
+
+/// parse_schema parses and strictly validates an Umpire v1.2.0 schema.
+pub fn parse_schema(schema_json: str) -> Schema fails { Error } {
+    let doc: std.json.Value = parse_json_doc(schema_json)?
+    if !(doc is .Object) {
+        fail Error { message: "Schema must be an object" }
+    }
+    check_closed(doc, ["version", "conditions", "fields", "rules", "validators", "excluded"], "fields: top-level schema")?
+
+    if obj_get(doc, "version") is .None {
+        fail Error { message: "Schema must include a \"version\" field" }
+    }
+    if obj_get(doc, "version") is .Some(version_val) {
+        if version_val.as_f64() is .Some(n) && n == 1.0 {
+            ()
+        } else {
+            fail Error { message: "Unsupported schema version: ${std.json.Value.encode(version_val)}" }
+        }
+    }
+
+    if obj_get(doc, "fields") is .None {
+        fail Error { message: "Schema must include a \"fields\" object" }
+    }
+    let fields_val: std.json.Value = obj_get(doc, "fields") ?? .Null
+    if !(fields_val is .Object) {
+        fail Error { message: "Schema must include a \"fields\" object" }
+    }
+    let fields: Vec<FieldDef> = []
+    if fields_val is .Object { keys: fkeys, values: fvals } {
+        for i in 0..fkeys.len() {
+            let name: str = fkeys[i].clone()
+            let fd: FieldDef = parse_field_def(name, fvals[i].clone())?
+            fields.push(fd)
+        }
+    }
+    if fields.len() == 0 {
+        fail Error { message: "Schema must include at least one field" }
+    }
+
+    let conditions: Vec<ConditionDef> = []
+    if obj_get(doc, "conditions") is .Some(cond_val) {
+        if !(cond_val is .Object) {
+            fail Error { message: "Schema \"conditions\" must be an object when provided" }
+        }
+        if cond_val is .Object { keys: ckeys, values: cvals } {
+            for i in 0..ckeys.len() {
+                let name: str = ckeys[i].clone()
+                let cd: ConditionDef = parse_condition_def(name, cvals[i].clone())?
+                conditions.push(cd)
+            }
+        }
+    }
+
+    if obj_get(doc, "rules") is .None {
+        fail Error { message: "Schema must include a \"rules\" array" }
+    }
+    let rules_val: std.json.Value = obj_get(doc, "rules") ?? .Null
+    if !(rules_val is .List) {
+        fail Error { message: "Schema must include a \"rules\" array" }
+    }
+    let rules: Vec<Rule> = []
+    if rules_val is .List { items: rvals } {
+        for i in 0..rvals.len() {
+            let rule: Rule = parse_rule(rvals[i].clone())?
+            rules.push(rule)
+        }
+    }
+
+    let validators: Vec<ValidatorDef> = []
+    if obj_get(doc, "validators") is .Some(val_val) {
+        if !(val_val is .Object) {
+            fail Error { message: "Schema \"validators\" must be an object when provided" }
+        }
+        if val_val is .Object { keys: vkeys, values: vvals } {
+            for i in 0..vkeys.len() {
+                let field_name: str = vkeys[i].clone()
+                let defv: std.json.Value = vvals[i].clone()
+                let mut_known: bool = false
+                for fi in 0..fields.len() {
+                    if fields[fi].name == field_name {
+                        mut_known = true
+                    }
+                }
+                if !mut_known {
+                    fail Error { message: "Validator references unknown field \"$field_name\" (validator)" }
+                }
+                if !(defv is .Object) {
+                    fail Error { message: "Validator for field \"$field_name\" must be an object" }
+                }
+                let spec: CheckSpec = parse_validator_spec_value(defv.clone(), true)?
+                let has_error: bool = obj_get(defv, "error") is .Some(_)
+                let mut_error: str = ""
+                if has_error {
+                    if opt_str(obj_get(defv, "error")) is .Some(e) {
+                        mut_error = e
+                    } else {
+                        fail Error { message: "Validator for field \"$field_name\" must use a string error when provided" }
+                    }
+                }
+                validators.push(ValidatorDef {
+                    field: field_name,
+                    spec: spec,
+                    has_error: has_error,
+                    error: mut_error,
+                })
+            }
+        }
+    }
+
+    let excluded: Vec<ExcludedDef> = []
+    if obj_get(doc, "excluded") is .Some(ex_val) {
+        if !(ex_val is .List) {
+            fail Error { message: "Schema \"excluded\" must be an array when provided" }
+        }
+        if ex_val is .List { items: eitems } {
+            for i in 0..eitems.len() {
+                let entry: std.json.Value = eitems[i].clone()
+                if !(entry is .Object) {
+                    fail Error { message: "Excluded rule must be an object" }
+                }
+                check_closed(
+                    entry.clone(),
+                    ["type", "field", "description", "key", "signature"],
+                    "Excluded rule",
+                )?
+                let ex_type: str = opt_str(obj_get(entry, "type")) ?? ""
+                let ex_desc: str = opt_str(obj_get(entry, "description")) ?? ""
+                if ex_type.len() == 0 || ex_desc.len() == 0 {
+                    fail Error { message: "Excluded rules must include a non-empty string type and description" }
+                }
+                if obj_get(entry, "field") is .Some(fv) {
+                    if opt_str(.Some(fv.clone())) is .None {
+                        fail Error { message: "Excluded rule field must be a string when provided" }
+                    }
+                }
+                if obj_get(entry, "key") is .Some(kv) {
+                    if opt_str(.Some(kv.clone())) is .None {
+                        fail Error { message: "Excluded rule key must be a string when provided" }
+                    }
+                }
+                if obj_get(entry, "signature") is .Some(sv) {
+                    if opt_str(.Some(sv.clone())) is .None {
+                        fail Error { message: "Excluded rule signature must be a string when provided" }
+                    }
+                }
+                excluded.push(ExcludedDef { rule_type: ex_type, description: ex_desc })
+            }
+        }
+    }
+
+    let schema: Schema = Schema {
+        fields: fields,
+        conditions: conditions,
+        rules: rules,
+        validators: validators,
+        excluded: excluded,
+    }
+    validate_schema(schema.clone())?
+    schema
+}

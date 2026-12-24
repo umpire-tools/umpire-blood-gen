@@ -1,0 +1,236 @@
+namespace umpire_gen
+
+priv fn test_ftype(infos: Vec<FieldInfo>, name: str) -> FieldType {
+    if find_field(infos, name) is .Some(fi) {
+        return fi.ftype
+    }
+    .Value
+}
+
+priv fn test_ctype(conds: Vec<ConditionInfo>, name: str) -> FieldType {
+    if find_condition(conds, name) is .Some(ci) {
+        return ci.ctype
+    }
+    .Value
+}
+
+priv fn keyword_schema() -> str {
+    r#"{"version":1,"conditions":{"type":{"type":"boolean"},"in":{"type":"string"}},"fields":{"type":{"isEmpty":"string"},"match":{"isEmpty":"string"},"in":{"isEmpty":"string"},"ref":{"isEmpty":"string"},"from-date":{"isEmpty":"string"},"2fa":{"isEmpty":"boolean"},"foo-bar":{},"foo_bar":{}},"rules":[{"type":"enabledWhen","field":"match","when":{"op":"present","field":"from-date"},"reason":"needs $name & \"quotes\""},{"type":"oneOf","group":"match","branches":{"in":["type"],"2fa":["2fa"]}},{"type":"requires","field":"foo-bar","dependency":"type"},{"type":"fairWhen","field":"foo-bar","when":{"op":"cond","condition":"type"},"reason":"fair check"},{"type":"enabledWhen","field":"ref","when":{"op":"cond","condition":"in"},"reason":"needs in"}],"validators":{"type":{"op":"email","error":"bad $email"}}}"#
+}
+
+priv fn keyword_main_source() -> str {
+    let b = std.text.Builder.new()
+    b.push_line(r#"namespace kwpkg"#)
+    b.push_line("")
+    b.push_line(r#"pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {"#)
+    b.push_line(r#"    let f: KeywordCheckFields = KeywordCheckFields.from_json_object(std.json.Value.parse("{\"type\":\"crew@ballpark.example\",\"match\":\"hello\",\"2fa\":true,\"from-date\":\"today\"}") ?? .Null)"#)
+    b.push_line(r#"    let c: KeywordCheckConditions = KeywordCheckConditions.from_json_object(std.json.Value.parse("{\"type\":true,\"in\":\"yes\"}") ?? .Null)"#)
+    b.push_line(r#"    let out_match: str = challenge("match", f, c, .None) ?? """#)
+    b.push_line(r#"    let out_2fa: str = challenge("2fa", f, c, .None) ?? """#)
+    b.push_line(r#"    let out_foo: str = challenge("foo-bar", f, c, .None) ?? """#)
+    b.push_line(r#"    let out_unknown: str = challenge("nope", f, c, .None) ?? """#)
+    b.push_line(r#"    std.sys.Stdio.write_out("---match---\n${out_match}---2fa---\n${out_2fa}---foo---\n${out_foo}---unknown---\n${out_unknown}")?"#)
+    b.push_line(r#"    0"#)
+    b.push_line(r#"}"#)
+    b.finish()
+}
+
+test "naming escapes keywords, camelCase, separators, and collisions" {
+    assert safe_snake("requiredDestination") == "required_destination"
+    assert safe_snake("HTTPResponse") == "http_response"
+    assert safe_snake("from-date") == "from_date"
+    assert safe_snake("foo bar") == "foo_bar"
+    assert safe_snake("2fa") == "_2fa"
+    assert safe_snake("type") == "type_"
+    assert safe_snake("match") == "match_"
+    assert safe_snake("in") == "in_"
+    assert safe_snake("ref") == "ref_"
+    assert safe_snake("") == "field"
+    assert safe_type("checkout") == "Checkout"
+    assert safe_type("my-schema") == "MySchema"
+    assert safe_type("v1-baseline") == "V1Baseline"
+    assert safe_type("2fa") == "X2fa"
+    assert safe_type("String") == "String_"
+    assert safe_type("") == "Schema"
+    assert unique_snake("foo", ["foo"]) == "foo_2"
+    assert unique_snake("foo", ["foo", "foo_2"]) == "foo_3"
+    assert unique_snake("foo", []) == "foo"
+    assert is_keyword("type")
+    assert is_keyword("match")
+    assert !is_keyword("email")
+}
+
+test "string and number literals escape generator syntax" {
+    assert str_literal("a\"b") == "\"a\\\"b\""
+    assert str_literal("a$$name") == "\"a$$$$name\""
+    assert str_literal("a\\b") == "\"a\\\\b\""
+    assert str_literal("a\nb") == "\"a\\nb\""
+    assert number_text(1.0) == "1"
+    assert number_text(8.0) == "8"
+    assert number_text(2.5) == "2.5"
+    assert number_literal(2.5) == "2.5"
+}
+
+test "type inference mirrors schema usage" {
+    let schema: Schema = parse_schema(r#"{"version":1,"conditions":{"flag":{"type":"boolean"},"name":{"type":"string"},"count":{"type":"number"},"names":{"type":"string[]"},"counts":{"type":"number[]"}},"fields":{"s":{"isEmpty":"string"},"n":{"isEmpty":"number"},"b":{"isEmpty":"boolean"},"obj":{"isEmpty":"object"},"arr":{"isEmpty":"array"},"arrEmpty":{"isEmpty":"array"},"arrN":{"isEmpty":"array"},"arrMix":{"isEmpty":"array"},"untyped":{},"eqStr":{},"eqNum":{},"containsAny":{},"presentField":{"isEmpty":"present"},"emailField":{},"minField":{},"minLenField":{},"intField":{}},"rules":[{"type":"enabledWhen","field":"eqStr","when":{"op":"eq","field":"eqStr","value":"x"}},{"type":"enabledWhen","field":"eqNum","when":{"op":"gt","field":"eqNum","value":1}},{"type":"enabledWhen","field":"containsAny","when":{"op":"contains","field":"containsAny","value":"x"}},{"type":"enabledWhen","field":"arr","when":{"op":"contains","field":"arr","value":"x"}},{"type":"enabledWhen","field":"arrN","when":{"op":"contains","field":"arrN","value":2}},{"type":"enabledWhen","field":"arrMix","when":{"op":"contains","field":"arrMix","value":"x"}},{"type":"enabledWhen","field":"arrMix","when":{"op":"contains","field":"arrMix","value":3}},{"type":"check","field":"minLenField","op":"minLength","value":1},{"type":"check","field":"intField","op":"integer"}],"validators":{"emailField":{"op":"email"},"minField":{"op":"min","value":1}}}"#)?
+    let infos: Vec<FieldInfo> = infer_fields(schema.clone())
+    assert test_ftype(infos.clone(), "s") is .Str
+    assert test_ftype(infos.clone(), "n") is .F64
+    assert test_ftype(infos.clone(), "b") is .Bool
+    assert test_ftype(infos.clone(), "obj") is .Value
+    assert test_ftype(infos.clone(), "arr") is .VecStr
+    assert test_ftype(infos.clone(), "arrEmpty") is .VecStr
+    assert test_ftype(infos.clone(), "arrN") is .VecF64
+    assert test_ftype(infos.clone(), "arrMix") is .VecValue
+    assert test_ftype(infos.clone(), "untyped") is .Value
+    assert test_ftype(infos.clone(), "eqStr") is .Str
+    assert test_ftype(infos.clone(), "eqNum") is .F64
+    assert test_ftype(infos.clone(), "containsAny") is .Value
+    assert test_ftype(infos.clone(), "presentField") is .Value
+    assert test_ftype(infos.clone(), "emailField") is .Str
+    assert test_ftype(infos.clone(), "minField") is .F64
+    assert test_ftype(infos.clone(), "minLenField") is .VecStr
+    assert test_ftype(infos.clone(), "intField") is .F64
+    let conds: Vec<ConditionInfo> = infer_conditions(schema)
+    assert test_ctype(conds.clone(), "flag") is .Bool
+    assert test_ctype(conds.clone(), "name") is .Str
+    assert test_ctype(conds.clone(), "count") is .F64
+    assert test_ctype(conds.clone(), "names") is .VecStr
+    assert test_ctype(conds, "counts") is .VecF64
+}
+
+test "dependency cycles are rejected" {
+    let schema: Schema = parse_schema(r#"{"version":1,"fields":{"a":{},"b":{}},"rules":[{"type":"requires","field":"a","dependency":"b"},{"type":"requires","field":"b","dependency":"a"}]}"#)?
+    let res: Result<Vec<str>, Error> = try compute_topo(schema)
+    if res is .Err(err) {
+        assert err.message.contains("Cycle detected")
+    } else {
+        assert res.is_err()
+    }
+}
+
+test "CLI parses flags, aliases, defaults, and errors" {
+    let opts: CliOptions = match parse_args(["-i", "/tmp/my-schema.umpire.json", "-ns", "availability"]) {
+        .Ok(o) => o,
+        .Err(_e) => CliOptions {},
+    }
+    assert opts.input_path == "/tmp/my-schema.umpire.json"
+    assert opts.namespace_name == "availability"
+    assert opts.schema_name == "MySchema"
+    assert opts.snake_stem == "my_schema"
+    assert opts.fields_name == "MySchemaFields"
+    assert opts.conditions_name == "MySchemaConditions"
+    assert default_output_name(opts.clone()) == "my_schema_gen.blood"
+    assert output_file_path(opts.clone()).ends_with("my_schema_gen.blood")
+    assert !writes_stdout(opts)
+
+    let pkg_opts: CliOptions = match parse_args(["-i", "checkout.umpire.json", "-pkg", "p", "--fields", "F", "--conditions", "C", "-o", "/tmp/out"]) {
+        .Ok(o) => o,
+        .Err(_e) => CliOptions {},
+    }
+    assert pkg_opts.namespace_name == "p"
+    assert pkg_opts.fields_name == "F"
+    assert pkg_opts.conditions_name == "C"
+    assert pkg_opts.output_dir == "/tmp/out"
+    assert pkg_opts.output_dir_set
+    assert output_file_path(pkg_opts.clone()) == "/tmp/out/checkout_gen.blood"
+
+    let exact_opts: CliOptions = match parse_args(["-i=checkout.umpire.json", "--namespace=ns", "-output-file=/tmp/x.blood"]) {
+        .Ok(o) => o,
+        .Err(_e) => CliOptions {},
+    }
+    assert exact_opts.namespace_name == "ns"
+    assert output_file_path(exact_opts.clone()) == "/tmp/x.blood"
+    assert !writes_stdout(exact_opts)
+
+    let stdin_opts: CliOptions = match parse_args(["-i", "-", "-ns", "ns"]) {
+        .Ok(o) => o,
+        .Err(_e) => CliOptions {},
+    }
+    assert writes_stdout(stdin_opts.clone())
+    assert stdin_opts.schema_name == "Schema"
+    assert default_output_name(stdin_opts) == "schema_gen.blood"
+
+    let stdin_o: CliOptions = match parse_args(["-i", "-", "-ns", "ns", "-o", "/tmp/o"]) {
+        .Ok(o) => o,
+        .Err(_e) => CliOptions {},
+    }
+    assert !writes_stdout(stdin_o)
+
+    let help_opts: CliOptions = match parse_args(["-h"]) {
+        .Ok(o) => o,
+        .Err(_e) => CliOptions {},
+    }
+    assert help_opts.help
+    assert usage().contains("-output-file")
+
+    assert parse_args([]).is_err()
+    assert parse_args(["-i", "x.json"]).is_err()
+    assert parse_args(["-ns", "n"]).is_err()
+    assert parse_args(["-i", "x.json", "-ns", "n", "-bogus"]).is_err()
+    assert parse_args(["-i", "x.json", "-ns"]).is_err()
+}
+
+test "generate honours config overrides" {
+    let src: str = generate(
+        r#"{"version":1,"fields":{"email":{"isEmpty":"string"}},"rules":[]}"#,
+        Config {
+            namespace_name: "override_ns",
+            schema_name: "Small",
+            fields_name: .Some("MyFields"),
+            conditions_name: .Some("MyConds"),
+        },
+    )?
+    assert src.contains("namespace override_ns")
+    assert src.contains("pub struct MyFields")
+    assert src.contains("pub struct MyConds")
+    assert src.contains("pub struct SmallAvailability")
+}
+
+test "keyword names compile and challenge explains rules at runtime" {
+    provide { std.sys.Host } {
+        let src: str = generate(
+            keyword_schema(),
+            Config {
+                namespace_name: "kwpkg",
+                schema_name: "KeywordCheck",
+                fields_name: .None,
+                conditions_name: .None,
+            },
+        )?
+        assert src.contains("pub type_: Option<str>")
+        assert src.contains("pub match_: Option<str>")
+        assert src.contains("pub in_: Option<str>")
+        assert src.contains("pub ref_: Option<str>")
+        assert src.contains("pub from_date: Option<str>")
+        assert src.contains("pub _2fa: Option<bool>")
+        assert src.contains("pub foo_bar: Option<std.json.Value>")
+        assert src.contains("pub foo_bar_2: Option<std.json.Value>")
+        assert src.contains("pub active_match: Option<str>")
+        assert src.contains("u_req_bool(c.type_, \"type\")?")
+
+        let td = std.r#test.TempDir.with_prefix("umpire-kw")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let pkg_dir: str = td.join("pkg")?
+        std.sys.Fs.make_dir_all(pkg_dir.clone())?
+        std.sys.write_text("$pkg_dir/package.blood", "Package {\n    name: \"kwpkg\"\n    entry: \"kwpkg.main\"\n}\n")?
+        std.sys.write_text("$pkg_dir/generated.blood", src)?
+        std.sys.write_text("$pkg_dir/main.blood", keyword_main_source())?
+        let cmd = std.sys.command("blood")
+        std.sys.in_dir(mut cmd, pkg_dir)
+        std.sys.arg(mut cmd, "run")
+        std.sys.arg(mut cmd, "--dev")
+        std.sys.arg(mut cmd, "kwpkg.main")
+        let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+        if !(out.status is std.sys.Exit.Code { code: 0 }) {
+            std.sys.Stdio.write_out("${out.stdout}${out.stderr}\n")?
+            assert false
+        }
+        assert out.stdout.contains(r#"enabledWhen: needs $name & "quotes""#)
+        assert out.stdout.contains("conflicts with in strategy")
+        assert out.stdout.contains("oneOf: branch conflict check")
+        assert out.stdout.contains("requires type: requires type")
+        assert out.stdout.contains("fairWhen: fair check")
+        assert out.stdout.contains("unknown field: nope")
+    }
+}

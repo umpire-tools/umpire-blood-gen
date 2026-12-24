@@ -1,13 +1,146 @@
 namespace umpire_gen
 
-pub fn greet() -> str {
-    "hello from umpire_gen\n"
+priv fn write_stdout(text: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+priv fn read_stdin_text() -> Result<str, str> needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.new()
+    let done: bool = false
+    while !done {
+        let n: u64 = try {
+            std.sys.Stdio.read_in(mut buf)?
+        } catch {
+            std.sys.IoError { .. } => return .Err("reading stdin: I/O error")
+        }
+        if n == 0 {
+            done = true
+        }
+    }
+    try {
+        .Ok(buf.to_str()?)
+    } catch {
+        std.Malformed { .. } => .Err("stdin is not valid UTF-8")
+    }
 }
 
-test "greets" {
-    assert greet() == "hello from umpire_gen\n"
+priv fn read_file_text(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    try {
+        let text: str = std.sys.Fs.read_text(path)?
+        .Ok(text)
+    } catch {
+        std.sys.IoError { .. } => .Err("reading $path failed"),
+        std.Malformed { .. } => .Err("$path is not valid UTF-8"),
+    }
+}
+
+priv fn write_file_text(path: str, text: str) -> Result<(), str> needs { std.sys.Fs } {
+    try {
+        std.sys.write_text(path, text)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { .. } => .Err("writing $path failed")
+    }
+}
+
+priv fn parent_dir(path: str) -> str {
+    let slash: i64 = -1
+    for i in 0..path.len() {
+        if path.byte(i) == '/' {
+            slash = i.to_i64()
+        }
+    }
+    if slash < 0 {
+        return "."
+    }
+    let idx: u64 = slash.to_u64()
+    if idx == 0 {
+        return "/"
+    }
+    path[0..idx].clone()
+}
+
+priv fn make_directory(dir: str) -> Result<(), str> needs { std.sys.Fs } {
+    if dir.len() == 0 || dir == "." {
+        return .Ok(())
+    }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { .. } => .Err("creating directory $dir failed")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args: Vec<str> = std.os.args()
+    let parsed: Result<CliOptions, str> = parse_args(args)
+    if parsed is .Err(msg) {
+        std.sys.Stdio.eprintln("usage error: $msg")
+        std.sys.Stdio.eprintln(usage())
+        return 2
+    }
+    let opts: CliOptions = match parsed {
+        .Ok(o) => o,
+        .Err(_) => return 2,
+    }
+    if opts.help {
+        if !write_stdout(usage()) {
+            std.sys.Stdio.eprintln("error: writing stdout failed")
+            return 1
+        }
+        return 0
+    }
+    let input_res: Result<str, str> = if opts.input_path == "-" {
+        read_stdin_text()
+    } else {
+        read_file_text(opts.input_path.clone())
+    }
+    if input_res is .Err(msg) {
+        std.sys.Stdio.eprintln("error: $msg")
+        return 1
+    }
+    let input_text: str = match input_res {
+        .Ok(t) => t,
+        .Err(_) => "",
+    }
+    let cfg: Config = Config {
+        namespace_name: opts.namespace_name.clone(),
+        schema_name: opts.schema_name.clone(),
+        fields_name: .Some(opts.fields_name.clone()),
+        conditions_name: .Some(opts.conditions_name.clone()),
+    }
+    let gen_res: Result<str, Error> = try generate(input_text, cfg)
+    if gen_res is .Err(err) {
+        std.sys.Stdio.eprintln("error: ${err.message}")
+        return 1
+    }
+    let source: str = match gen_res {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+    if writes_stdout(opts.clone()) {
+        if !write_stdout(source) {
+            std.sys.Stdio.eprintln("error: writing stdout failed")
+            return 1
+        }
+        return 0
+    }
+    let out_path: str = output_file_path(opts.clone())
+    let dir: str = parent_dir(out_path.clone())
+    if make_directory(dir) is .Err(msg) {
+        std.sys.Stdio.eprintln("error: $msg")
+        return 1
+    }
+    if write_file_text(out_path.clone(), source) is .Err(msg) {
+        std.sys.Stdio.eprintln("error: $msg")
+        return 1
+    }
+    std.sys.Stdio.eprintln("generated $out_path")
+    0
 }

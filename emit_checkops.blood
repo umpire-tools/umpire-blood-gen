@@ -1,0 +1,447 @@
+namespace umpire_gen
+
+/// checkop_default_reason mirrors the portable v1 validator default messages.
+pub fn checkop_default_reason(spec: CheckSpec) -> str {
+    if spec.op == "email" {
+        return "Must be a valid email address"
+    }
+    if spec.op == "url" {
+        return "Must be a valid URL"
+    }
+    if spec.op == "integer" {
+        return "Must be a whole number"
+    }
+    if spec.op == "matches" {
+        return "Must match the required format"
+    }
+    if spec.op == "minLength" {
+        return "Must be at least ${number_text(spec.value)} characters"
+    }
+    if spec.op == "maxLength" {
+        return "Must be ${number_text(spec.value)} characters or fewer"
+    }
+    if spec.op == "min" {
+        return "Must be at least ${number_text(spec.value)}"
+    }
+    if spec.op == "max" {
+        return "Must be ${number_text(spec.value)} or less"
+    }
+    if spec.op == "range" {
+        return "Must be between ${number_text(spec.min)} and ${number_text(spec.max)}"
+    }
+    "Invalid value"
+}
+
+/// emit_check_value_expr renders the validation predicate for a bound value
+/// variable of the given concrete type.
+pub fn emit_check_value_expr(
+    ftype: FieldType,
+    v: str,
+    spec: CheckSpec,
+    mut needs: Needs,
+) -> str {
+    let op: str = spec.op.clone()
+    if ftype is .Str {
+        if op == "email" {
+            needs.check_email = true
+            return "u_valid_email($v)"
+        }
+        if op == "url" {
+            needs.check_url = true
+            return "u_valid_url($v)"
+        }
+        if op == "matches" {
+            needs.check_matches = true
+            return "u_valid_matches($v, ${str_literal(spec.pattern.clone())})"
+        }
+        if op == "minLength" {
+            needs.check_len_ge = true
+            return "u_len_ge($v.len(), ${number_literal(spec.value)})"
+        }
+        if op == "maxLength" {
+            needs.check_len_le = true
+            return "u_len_le($v.len(), ${number_literal(spec.value)})"
+        }
+        return "false"
+    }
+    if ftype is .F64 {
+        if op == "min" {
+            needs.check_min = true
+            return "u_valid_min($v, ${number_literal(spec.value)})"
+        }
+        if op == "max" {
+            needs.check_max = true
+            return "u_valid_max($v, ${number_literal(spec.value)})"
+        }
+        if op == "range" {
+            needs.check_range = true
+            return "u_valid_range($v, ${number_literal(spec.min)}, ${number_literal(spec.max)})"
+        }
+        if op == "integer" {
+            needs.check_integer = true
+            return "u_valid_integer($v)"
+        }
+        if op == "minLength" {
+            if -1.0 >= spec.value {
+                return "true"
+            }
+        }
+        return "false"
+    }
+    if ftype is .Bool {
+        if op == "minLength" {
+            if -1.0 >= spec.value {
+                return "true"
+            }
+        }
+        return "false"
+    }
+    if ftype is .VecStr || ftype is .VecF64 || ftype is .VecValue {
+        if op == "minLength" {
+            needs.check_len_ge = true
+            return "u_len_ge($v.len(), ${number_literal(spec.value)})"
+        }
+        if op == "maxLength" {
+            needs.check_len_le = true
+            return "u_len_le($v.len(), ${number_literal(spec.value)})"
+        }
+        return "false"
+    }
+    // FieldType.Value: dispatch on the JSON value's runtime kind.
+    if op == "email" {
+        needs.check_email = true
+        return "match $v { .Str { value: u_s } => u_valid_email(u_s), _ => false }"
+    }
+    if op == "url" {
+        needs.check_url = true
+        return "match $v { .Str { value: u_s } => u_valid_url(u_s), _ => false }"
+    }
+    if op == "matches" {
+        needs.check_matches = true
+        return "match $v { .Str { value: u_s } => u_valid_matches(u_s, ${str_literal(spec.pattern.clone())}), _ => false }"
+    }
+    if op == "minLength" {
+        needs.check_len_ge = true
+        let zero_false: str = if -1.0 >= spec.value { "true" } else { "false" }
+        return "match $v { .Str { value: u_s } => u_len_ge(u_s.len(), ${number_literal(spec.value)}), .List { items: u_items } => u_len_ge(u_items.len(), ${number_literal(spec.value)}), _ => $zero_false }"
+    }
+    if op == "maxLength" {
+        needs.check_len_le = true
+        return "match $v { .Str { value: u_s } => u_len_le(u_s.len(), ${number_literal(spec.value)}), .List { items: u_items } => u_len_le(u_items.len(), ${number_literal(spec.value)}), _ => false }"
+    }
+    if op == "min" {
+        needs.check_min = true
+        return "match $v.as_f64() { .Some(u_n) => u_valid_min(u_n, ${number_literal(spec.value)}), .None => false }"
+    }
+    if op == "max" {
+        needs.check_max = true
+        return "match $v.as_f64() { .Some(u_n) => u_valid_max(u_n, ${number_literal(spec.value)}), .None => false }"
+    }
+    if op == "range" {
+        needs.check_range = true
+        return "match $v.as_f64() { .Some(u_n) => u_valid_range(u_n, ${number_literal(spec.min)}, ${number_literal(spec.max)}), .None => false }"
+    }
+    if op == "integer" {
+        needs.check_integer = true
+        return "match $v.as_f64() { .Some(u_n) => u_valid_integer(u_n), .None => false }"
+    }
+    "false"
+}
+
+/// emit_check_option_expr renders validation for an Option-typed field value.
+pub fn emit_check_option_expr(
+    ftype: FieldType,
+    field_access: str,
+    spec: CheckSpec,
+    mut needs: Needs,
+) -> str {
+    let var: str = "u_s"
+    if ftype is .F64 {
+        var = "u_n"
+    } else if ftype is .Bool {
+        var = "u_b"
+    } else if ftype is .VecStr || ftype is .VecF64 || ftype is .VecValue {
+        var = "u_xs"
+    } else if ftype is .Value {
+        var = "u_v"
+    }
+    let body: str = emit_check_value_expr(ftype, var.clone(), spec, mut needs)
+    if body == "false" {
+        return "false"
+    }
+    if body == "true" {
+        return "($field_access is .Some(_))"
+    }
+    "match $field_access { .Some($var) => $body, .None => false }"
+}
+
+pub fn emit_check_helpers(mut out: Code, needs: Needs) {
+    if needs.check_len_ge {
+        out.line("")
+        out.line("priv fn u_len_ge(len: u64, limit: f64) -> bool {")
+        out.indent += 1
+        out.line("len.to_f64() >= limit")
+        out.indent -= 1
+        out.line("}")
+    }
+    if needs.check_len_le {
+        out.line("")
+        out.line("priv fn u_len_le(len: u64, limit: f64) -> bool {")
+        out.indent += 1
+        out.line("len.to_f64() <= limit")
+        out.indent -= 1
+        out.line("}")
+    }
+    if needs.check_min {
+        out.line("")
+        out.line("priv fn u_valid_min(n: f64, limit: f64) -> bool {")
+        out.indent += 1
+        out.line("n >= limit")
+        out.indent -= 1
+        out.line("}")
+    }
+    if needs.check_max {
+        out.line("")
+        out.line("priv fn u_valid_max(n: f64, limit: f64) -> bool {")
+        out.indent += 1
+        out.line("n <= limit")
+        out.indent -= 1
+        out.line("}")
+    }
+    if needs.check_range {
+        out.line("")
+        out.line("priv fn u_valid_range(n: f64, lo: f64, hi: f64) -> bool {")
+        out.indent += 1
+        out.line("n >= lo && n <= hi")
+        out.indent -= 1
+        out.line("}")
+    }
+    if needs.check_integer {
+        out.line("")
+        out.line("priv fn u_valid_integer(n: f64) -> bool {")
+        out.indent += 1
+        out.line("n == std.f64.floor(n)")
+        out.indent -= 1
+        out.line("}")
+    }
+    if needs.check_matches {
+        out.line("")
+        out.line("priv fn u_valid_matches(s: str, pattern: str) -> bool {")
+        out.indent += 1
+        out.line("try {")
+        out.indent += 1
+        out.line("let m = regex.Matcher.compile(pattern, regex.CompileOptions { })?")
+        out.line("m.matches(s)")
+        out.indent -= 1
+        out.line("} catch {")
+        out.indent += 1
+        out.line("regex.Refused { .. } => false")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+    }
+    if needs.check_email || needs.check_url {
+        emit_ascii_helpers(mut out)
+    }
+    if needs.check_email {
+        emit_email_helper(mut out)
+    }
+    if needs.check_url {
+        emit_url_helper(mut out)
+    }
+}
+
+priv fn emit_ascii_helpers(mut out: Code) {
+    out.line("")
+    out.line("priv fn u_is_alpha(c: u8) -> bool {")
+    out.indent += 1
+    out.line("(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_is_digit(c: u8) -> bool {")
+    out.indent += 1
+    out.line("c >= '0' && c <= '9'")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_is_alnum(c: u8) -> bool {")
+    out.indent += 1
+    out.line("u_is_alpha(c) || u_is_digit(c)")
+    out.indent -= 1
+    out.line("}")
+}
+
+priv fn emit_email_helper(mut out: Code) {
+    out.line("")
+    out.line("priv fn u_email_local_char(c: u8) -> bool {")
+    out.indent += 1
+    out.line("u_is_alnum(c) || c == '_' || c == '\\'' || c == '+' || c == '-' || c == '.'")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_email_last_char(c: u8) -> bool {")
+    out.indent += 1
+    out.line("u_is_alnum(c) || c == '_' || c == '+' || c == '-'")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_valid_email(s: str) -> bool {")
+    out.indent += 1
+    out.line("if s.len() == 0 { return false }")
+    out.line("if s.starts_with(\".\") { return false }")
+    out.line("if s.contains(\"..\") { return false }")
+    out.line("let at: i64 = -1")
+    out.line("for i in 0..s.len() {")
+    out.indent += 1
+    out.line("if s.byte(i) == '@' {")
+    out.indent += 1
+    out.line("if at >= 0 { return false }")
+    out.line("at = i.to_i64()")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("if at < 0 { return false }")
+    out.line("let at_i: u64 = at.to_u64()")
+    out.line("if at_i == 0 { return false }")
+    out.line("if !u_email_last_char(s.byte(at_i - 1)) { return false }")
+    out.line("for i in 0..at_i {")
+    out.indent += 1
+    out.line("if !u_email_local_char(s.byte(i)) { return false }")
+    out.indent -= 1
+    out.line("}")
+    out.line("let domain_start: u64 = at_i + 1")
+    out.line("if domain_start >= s.len() { return false }")
+    out.line("let labels: u64 = 0")
+    out.line("let label_start: u64 = domain_start")
+    out.line("for i in domain_start..s.len() + 1 {")
+    out.indent += 1
+    out.line("if i == s.len() || s.byte(i) == '.' {")
+    out.indent += 1
+    out.line("let len: u64 = i - label_start")
+    out.line("if len == 0 { return false }")
+    out.line("if i == s.len() {")
+    out.indent += 1
+    out.line("if len < 2 { return false }")
+    out.line("for j in label_start..i {")
+    out.indent += 1
+    out.line("if !u_is_alpha(s.byte(j)) { return false }")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("} else {")
+    out.indent += 1
+    out.line("if !u_is_alnum(s.byte(label_start)) { return false }")
+    out.line("for j in label_start..i {")
+    out.indent += 1
+    out.line("let cj: u8 = s.byte(j)")
+    out.line("if !(u_is_alnum(cj) || cj == '-') { return false }")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("labels += 1")
+    out.line("label_start = i + 1")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("labels >= 2")
+    out.indent -= 1
+    out.line("}")
+}
+
+priv fn emit_url_helper(mut out: Code) {
+    out.line("")
+    out.line("priv fn u_scheme_char(c: u8) -> bool {")
+    out.indent += 1
+    out.line("u_is_alnum(c) || c == '+' || c == '-' || c == '.'")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_scheme_lower_eq(s: str, start: u64, end: u64, want: str) -> bool {")
+    out.indent += 1
+    out.line("if end - start != want.len() { return false }")
+    out.line("for i in 0..want.len() {")
+    out.indent += 1
+    out.line("if std.text.ascii_lower(s.byte(start + i)) != want.byte(i) { return false }")
+    out.indent -= 1
+    out.line("}")
+    out.line("true")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("priv fn u_valid_url(s: str) -> bool {")
+    out.indent += 1
+    out.line("if s.len() == 0 { return false }")
+    out.line("let colon: i64 = -1")
+    out.line("for i in 0..s.len() {")
+    out.indent += 1
+    out.line("let c: u8 = s.byte(i)")
+    out.line("if c == ':' {")
+    out.indent += 1
+    out.line("colon = i.to_i64()")
+    out.line("break")
+    out.indent -= 1
+    out.line("}")
+    out.line("if i == 0 {")
+    out.indent += 1
+    out.line("if !u_is_alpha(c) { return false }")
+    out.indent -= 1
+    out.line("} else {")
+    out.indent += 1
+    out.line("if !u_scheme_char(c) { return false }")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("if colon < 0 { return false }")
+    out.line("let cidx: u64 = colon.to_u64()")
+    out.line("if cidx == 0 { return false }")
+    out.line("let special: bool = u_scheme_lower_eq(s, 0, cidx, \"http\")")
+    out.line("    || u_scheme_lower_eq(s, 0, cidx, \"https\")")
+    out.line("    || u_scheme_lower_eq(s, 0, cidx, \"ws\")")
+    out.line("    || u_scheme_lower_eq(s, 0, cidx, \"wss\")")
+    out.line("    || u_scheme_lower_eq(s, 0, cidx, \"ftp\")")
+    out.line("    || u_scheme_lower_eq(s, 0, cidx, \"file\")")
+    out.line("let rest_start: u64 = cidx + 1")
+    out.line("if rest_start >= s.len() {")
+    out.indent += 1
+    out.line("return !special")
+    out.indent -= 1
+    out.line("}")
+    out.line("if s.byte(rest_start) == '/' && rest_start + 1 < s.len() && s.byte(rest_start + 1) == '/' {")
+    out.indent += 1
+    out.line("let auth_start: u64 = rest_start + 2")
+    out.line("let auth_end: u64 = s.len()")
+    out.line("for i in auth_start..s.len() {")
+    out.indent += 1
+    out.line("let c: u8 = s.byte(i)")
+    out.line("if c == '/' || c == '?' || c == '#' {")
+    out.indent += 1
+    out.line("auth_end = i")
+    out.line("break")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("let host_start: u64 = auth_start")
+    out.line("for i in auth_start..auth_end {")
+    out.indent += 1
+    out.line("if s.byte(i) == '@' {")
+    out.indent += 1
+    out.line("host_start = i + 1")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("if special && host_start >= auth_end { return false }")
+    out.line("return true")
+    out.indent -= 1
+    out.line("}")
+    out.line("true")
+    out.indent -= 1
+    out.line("}")
+}

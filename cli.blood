@@ -1,0 +1,205 @@
+namespace umpire_gen
+
+/// CliOptions is the parsed umbrella of CLI flags.
+pub struct CliOptions {
+    pub input_path: str = ""
+    pub output_dir: str = "."
+    pub output_dir_set: bool = false
+    pub output_file: Option<str> = .None
+    pub namespace_name: str = ""
+    pub schema_name: str = "Schema"
+    pub snake_stem: str = "schema"
+    pub fields_name: str = "SchemaFields"
+    pub conditions_name: str = "SchemaConditions"
+    pub help: bool = false
+}
+
+pub fn usage() -> str {
+    let b = std.text.Builder.new()
+    b.push_line("usage: umpire-blood-gen -i schema.umpire.json -ns name [-o ./out] [-output-file path] [-fields FieldsName] [-conditions ConditionsName]")
+    b.push_line("")
+    b.push_line("Flags:")
+    b.push_line("  -i <path>              input .umpire.json path (use - for stdin)")
+    b.push_line("  -o <dir>               output directory (default .)")
+    b.push_line("  -output-file <path>    exact output file path (overrides -o + derived name)")
+    b.push_line("  -ns <name>             Blood namespace for the generated file")
+    b.push_line("  --namespace <name>     alias for -ns")
+    b.push_line("  -pkg <name>            alias for -ns")
+    b.push_line("  -fields <Name>         override the Fields struct name")
+    b.push_line("  -conditions <Name>     override the Conditions struct name")
+    b.push_line("  -h, --help             show this help")
+    b.finish()
+}
+
+priv fn has_suffix(s: str, suffix: str) -> bool {
+    if s.len() < suffix.len() {
+        return false
+    }
+    let start: u64 = s.len() - suffix.len()
+    s[start..].clone() == suffix
+}
+
+priv fn base_name(path: str) -> str {
+    if path == "-" {
+        return ""
+    }
+    let slash: i64 = -1
+    for i in 0..path.len() {
+        if path.byte(i) == '/' {
+            slash = i.to_i64()
+        }
+    }
+    if slash < 0 {
+        return path.clone()
+    }
+    let start: u64 = slash.to_u64() + 1
+    path[start..].clone()
+}
+
+priv fn strip_known_suffix(base: str) -> str {
+    let lower: str = std.text.ascii_lower_str(base.clone())
+    if has_suffix(lower.clone(), ".umpire.json") {
+        let end: u64 = base.len() - ".umpire.json".len()
+        return base[0..end].clone()
+    }
+    if has_suffix(lower.clone(), ".umpire") {
+        let end: u64 = base.len() - ".umpire".len()
+        return base[0..end].clone()
+    }
+    if has_suffix(lower, ".json") {
+        let end: u64 = base.len() - ".json".len()
+        return base[0..end].clone()
+    }
+    base.clone()
+}
+
+priv fn split_flag_eq(arg: str) -> (str, Option<str>) {
+    let eq: i64 = -1
+    for i in 0..arg.len() {
+        if arg.byte(i) == '=' {
+            eq = i.to_i64()
+            break
+        }
+    }
+    if eq < 0 {
+        return (arg.clone(), .None)
+    }
+    let idx: u64 = eq.to_u64()
+    (arg[0..idx].clone(), .Some(arg[idx + 1..].clone()))
+}
+
+priv fn is_value_flag(name: str) -> bool {
+    name == "-i"
+        || name == "--i"
+        || name == "--input"
+        || name == "-o"
+        || name == "--o"
+        || name == "-output-file"
+        || name == "--output-file"
+        || name == "-ns"
+        || name == "--ns"
+        || name == "--namespace"
+        || name == "-namespace"
+        || name == "-pkg"
+        || name == "--pkg"
+        || name == "-fields"
+        || name == "--fields"
+        || name == "-conditions"
+        || name == "--conditions"
+}
+
+pub fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
+    let input_path: str = ""
+    let output_dir: str = "."
+    let output_dir_set: bool = false
+    let output_file: Option<str> = .None
+    let ns: str = ""
+    let fields_override: Option<str> = .None
+    let conditions_override: Option<str> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let arg: str = args[i].clone()
+        let (name, inline_val) = split_flag_eq(arg.clone())
+        if name == "-h" || name == "--help" {
+            return .Ok(CliOptions { help: true })
+        }
+        if !is_value_flag(name.clone()) {
+            return .Err("unknown flag: $arg")
+        }
+        let value: str = if inline_val is .Some(v) {
+            v
+        } else {
+            i += 1
+            if i >= args.len() {
+                return .Err("missing value for $name")
+            }
+            args[i].clone()
+        }
+        if name == "-i" || name == "--i" || name == "--input" {
+            input_path = value
+        } else if name == "-o" || name == "--o" {
+            output_dir = value
+            output_dir_set = true
+        } else if name == "-output-file" || name == "--output-file" {
+            output_file = .Some(value)
+        } else if name == "-ns" || name == "--ns" || name == "--namespace" || name == "-namespace" || name == "-pkg" || name == "--pkg" {
+            ns = value
+        } else if name == "-fields" || name == "--fields" {
+            fields_override = .Some(value)
+        } else if name == "-conditions" || name == "--conditions" {
+            conditions_override = .Some(value)
+        }
+        i += 1
+    }
+    if input_path.len() == 0 {
+        return .Err("missing required flag: -i")
+    }
+    if ns.len() == 0 {
+        return .Err("missing required flag: -ns (--namespace / -pkg)")
+    }
+    let stem: str = strip_known_suffix(base_name(input_path.clone()))
+    let schema_name: str = if stem.len() > 0 { safe_type(stem.clone()) } else { "Schema" }
+    let snake_stem: str = if stem.len() > 0 {
+        let s: str = to_snake(stem)
+        if s.len() > 0 { s } else { "schema" }
+    } else {
+        "schema"
+    }
+    let fields_name: str = if fields_override is .Some(f) && f.len() > 0 {
+        f
+    } else {
+        "${schema_name}Fields"
+    }
+    let conditions_name: str = if conditions_override is .Some(c) && c.len() > 0 {
+        c
+    } else {
+        "${schema_name}Conditions"
+    }
+    .Ok(CliOptions {
+        input_path: input_path,
+        output_dir: output_dir,
+        output_dir_set: output_dir_set,
+        output_file: output_file,
+        namespace_name: ns,
+        schema_name: schema_name,
+        snake_stem: snake_stem,
+        fields_name: fields_name,
+        conditions_name: conditions_name,
+        help: false,
+    })
+}
+
+pub fn writes_stdout(opts: CliOptions) -> bool {
+    opts.input_path == "-" && opts.output_file is .None && !opts.output_dir_set
+}
+
+pub fn default_output_name(opts: CliOptions) -> str {
+    "${opts.snake_stem}_gen.blood"
+}
+
+pub fn output_file_path(opts: CliOptions) -> str {
+    if opts.output_file is .Some(path) {
+        return path.clone()
+    }
+    std.path.join(opts.output_dir.clone(), default_output_name(opts))
+}

@@ -1,0 +1,485 @@
+namespace umpire_gen
+
+pub struct RVars {
+    pub pass: str = ""
+    pub reason: str = ""
+    pub reasons: str = ""
+}
+
+pub struct OneOfInfo {
+    pub group: str = ""
+    pub active: str = ""
+}
+
+priv fn reason_option_literal(text: str) -> str {
+    if text.len() > 0 {
+        ".Some(${str_literal(text)})"
+    } else {
+        ".None"
+    }
+}
+
+priv fn reasons_vec_literal(text: str) -> str {
+    if text.len() > 0 {
+        "[${str_literal(text)}]"
+    } else {
+        "[]"
+    }
+}
+
+/// emit_sat_helpers emits one u_sat_<field> helper per schema field.
+pub fn emit_sat_helpers(mut out: Code, fields: Vec<FieldInfo>) {
+    for i in 0..fields.len() {
+        let fi: FieldInfo = fields[i].clone()
+        let ty: str = fi.ftype.blood_type()
+        out.line("")
+        out.line("priv fn u_sat_${fi.ident}(v: Option<$ty>) -> bool {")
+        out.indent += 1
+        if fi.strategy == "present" {
+            out.line("v is .Some(_)")
+        } else if fi.strategy == "string" {
+            if fi.ftype is .Value {
+                out.line("match v {")
+                out.indent += 1
+                out.line(".Some(u_x) => match u_x { .Str { value: u_s } => u_s.len() > 0, _ => false }")
+                out.line(".None => false")
+                out.indent -= 1
+                out.line("}")
+            } else {
+                out.line("match v {")
+                out.indent += 1
+                out.line(".Some(u_s) => u_s.len() > 0")
+                out.line(".None => false")
+                out.indent -= 1
+                out.line("}")
+            }
+        } else if fi.strategy == "number" {
+            if fi.ftype is .Value {
+                out.line("match v {")
+                out.indent += 1
+                out.line(".Some(u_x) => u_x.is_number()")
+                out.line(".None => false")
+                out.indent -= 1
+                out.line("}")
+            } else {
+                out.line("v is .Some(_)")
+            }
+        } else if fi.strategy == "boolean" {
+            if fi.ftype is .Value {
+                out.line("match v {")
+                out.indent += 1
+                out.line(".Some(u_x) => u_x.is_bool()")
+                out.line(".None => false")
+                out.indent -= 1
+                out.line("}")
+            } else {
+                out.line("v is .Some(_)")
+            }
+        } else if fi.strategy == "array" {
+            if fi.ftype is .Value {
+                out.line("match v {")
+                out.indent += 1
+                out.line(".Some(u_x) => u_x.is_array() && u_x.len() > 0")
+                out.line(".None => false")
+                out.indent -= 1
+                out.line("}")
+            } else {
+                out.line("match v {")
+                out.indent += 1
+                out.line(".Some(u_xs) => u_xs.len() > 0")
+                out.line(".None => false")
+                out.indent -= 1
+                out.line("}")
+            }
+        } else if fi.strategy == "object" {
+            out.line("match v {")
+            out.indent += 1
+            out.line(".Some(u_x) => u_x.is_object() && u_x.len() > 0")
+            out.line(".None => false")
+            out.indent -= 1
+            out.line("}")
+        } else {
+            out.line("v is .Some(_)")
+        }
+        out.indent -= 1
+        out.line("}")
+    }
+}
+
+/// emit_append_reasons_helper emits the shared failure-reason accumulator.
+pub fn emit_append_reasons_helper(mut out: Code) {
+    out.line("")
+    out.line("priv fn u_append_failure_reasons(mut dst: Vec<str>, src_reasons: Vec<str>, src_reason: Option<str>) {")
+    out.indent += 1
+    out.line("if src_reasons.len() > 0 {")
+    out.indent += 1
+    out.line("for u_item in src_reasons {")
+    out.indent += 1
+    out.line("dst.push(u_item.clone())")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("} else if src_reason is .Some(u_r) {")
+    out.indent += 1
+    out.line("dst.push(u_r.clone())")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+}
+
+priv fn find_oneof(oneofs: Vec<OneOfInfo>, group: str) -> Option<OneOfInfo> {
+    for i in 0..oneofs.len() {
+        if oneofs[i].group == group {
+            return .Some(oneofs[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn topo_pos_of(fields: Vec<FieldInfo>, topo_pos: Vec<u64>, json_name: str) -> u64 {
+    for i in 0..fields.len() {
+        if fields[i].json_name == json_name && i < topo_pos.len() {
+            return topo_pos[i]
+        }
+    }
+    0
+}
+
+priv fn emit_requires_rule(
+    mut out: Code,
+    rid: str,
+    rule: Rule,
+    target_field: str,
+    target_pos: u64,
+    fields: Vec<FieldInfo>,
+    topo_pos: Vec<u64>,
+    conds: Vec<ConditionInfo>,
+    mut needs: Needs,
+) -> RVars {
+    let pass_var: str = "${rid}_pass"
+    let reason_var: str = "${rid}_reason"
+    let reasons_var: str = "${rid}_reasons"
+    let ok_var: str = "${rid}_ok"
+    out.line("let $ok_var: bool = true")
+    out.line("let $reasons_var: Vec<str> = []")
+    let mut_di: u64 = 0
+    for i in 0..rule.deps.len() {
+        let d: Dep = rule.deps[i].clone()
+        mut_di += 1
+        let dep_ok_expr: str = if d.field.len() > 0 {
+            if find_field(fields, d.field.clone()) is .Some(di) {
+                let dep_pos: u64 = topo_pos_of(fields, topo_pos, d.field.clone())
+                if d.field == target_field || dep_pos >= target_pos {
+                    "u_sat_${di.ident}(f.${di.ident})"
+                } else {
+                    "${di.ident}_sat && ${di.ident}_enabled && ${di.ident}_fair"
+                }
+            } else {
+                "true"
+            }
+        } else if d.expr is .Some(e) {
+            emit_expr(e, fields, conds, mut needs)
+        } else {
+            "true"
+        }
+        let fallback: str = if d.field.len() > 0 {
+            "requires ${d.field}"
+        } else {
+            "required condition not met"
+        }
+        let resolved: str = if rule.has_reason { "${rule.reason}" } else { fallback }
+        let ok_name: str = "${rid}_dep$mut_di"
+        out.line("let $ok_name: bool = $dep_ok_expr")
+        if resolved.len() > 0 {
+            out.line("if !$ok_name {")
+            out.indent += 1
+            out.line("$ok_var = false")
+            out.line("$reasons_var.push(${str_literal(resolved)})")
+            out.indent -= 1
+            out.line("}")
+        } else {
+            out.line("if !$ok_name {")
+            out.indent += 1
+            out.line("$ok_var = false")
+            out.indent -= 1
+            out.line("}")
+        }
+    }
+    out.line("let $pass_var: bool = $ok_var")
+    out.line("let $reason_var: Option<str> = if $reasons_var.len() > 0 { .Some($reasons_var[0].clone()) } else { .None }")
+    RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
+}
+
+/// emit_rule_eval emits the evaluation of one rule for one target field.
+pub fn emit_rule_eval(
+    mut out: Code,
+    mut counter: u64,
+    rule: Rule,
+    target_field: str,
+    target_pos: u64,
+    fields: Vec<FieldInfo>,
+    topo_pos: Vec<u64>,
+    conds: Vec<ConditionInfo>,
+    oneofs: Vec<OneOfInfo>,
+    mut needs: Needs,
+) -> RVars {
+    counter += 1
+    let rid: str = "u_r$counter"
+    if rule.kind == "requires" {
+        return emit_requires_rule(
+            mut out,
+            rid,
+            rule,
+            target_field,
+            target_pos,
+            fields,
+            topo_pos,
+            conds,
+            mut needs,
+        )
+    }
+    if rule.kind == "enabledWhen" {
+        let expr: str = if rule.expr is .Some(e) {
+            emit_expr(e, fields, conds, mut needs)
+        } else {
+            "true"
+        }
+        let resolved: str = if rule.has_reason { rule.reason.clone() } else { "condition not met" }
+        let pass_var: str = "${rid}_pass"
+        let reason_var: str = "${rid}_reason"
+        let reasons_var: str = "${rid}_reasons"
+        out.line("let $pass_var: bool = $expr")
+        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(resolved.clone())} }")
+        out.line("let $reasons_var: Vec<str> = if $pass_var { [] } else { ${reasons_vec_literal(resolved)} }")
+        return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
+    }
+    if rule.kind == "fairWhen" {
+        let expr: str = if rule.expr is .Some(e) {
+            emit_expr(e, fields, conds, mut needs)
+        } else {
+            "true"
+        }
+        let resolved: str = if rule.has_reason { rule.reason.clone() } else { "selection is no longer valid" }
+        let pass_var: str = "${rid}_pass"
+        let reason_var: str = "${rid}_reason"
+        let reasons_var: str = "${rid}_reasons"
+        out.line("let $pass_var: bool = true")
+        if find_field(fields.clone(), target_field.clone()) is .Some(fi) {
+            out.line("if u_sat_${fi.ident}(f.${fi.ident}) {")
+            out.indent += 1
+            out.line("$pass_var = $expr")
+            out.indent -= 1
+            out.line("}")
+        }
+        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(resolved.clone())} }")
+        out.line("let $reasons_var: Vec<str> = if $pass_var { [] } else { ${reasons_vec_literal(resolved)} }")
+        return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
+    }
+    if rule.kind == "disables" {
+        let active_var: str = "${rid}_active"
+        if rule.source.len() > 0 {
+            if find_field(fields.clone(), rule.source.clone()) is .Some(si) {
+                out.line("let $active_var: bool = u_sat_${si.ident}(f.${si.ident})")
+            } else {
+                out.line("let $active_var: bool = false")
+            }
+        } else if rule.expr is .Some(e) {
+            let expr: str = emit_expr(e, fields, conds, mut needs)
+            out.line("let $active_var: bool = $expr")
+        } else {
+            out.line("let $active_var: bool = false")
+        }
+        let pass_var: str = "${rid}_pass"
+        let reason_var: str = "${rid}_reason"
+        let reasons_var: str = "${rid}_reasons"
+        let fallback: str = if rule.source.len() > 0 {
+            "overridden by ${rule.source}"
+        } else {
+            "overridden by condition"
+        }
+        let resolved: str = if rule.has_reason { "${rule.reason}" } else { fallback }
+        out.line("let $pass_var: bool = !$active_var")
+        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(resolved.clone())} }")
+        out.line("let $reasons_var: Vec<str> = if $pass_var { [] } else { ${reasons_vec_literal(resolved)} }")
+        return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
+    }
+    if rule.kind == "oneOf" {
+        let pass_var: str = "${rid}_pass"
+        let reason_var: str = "${rid}_reason"
+        let reasons_var: str = "${rid}_reasons"
+        let active_var: str = if find_oneof(oneofs.clone(), rule.group.clone()) is .Some(oi) {
+            oi.active
+        } else {
+            ""
+        }
+        let branch_keys: Vec<str> = []
+        for bi in 0..rule.branches.len() {
+            if rule.branches[bi].fields.contains(target_field) {
+                branch_keys.push(rule.branches[bi].name.clone())
+            }
+        }
+        if active_var.len() == 0 || branch_keys.len() == 0 {
+            out.line("let $pass_var: bool = true")
+            out.line("let $reason_var: Option<str> = .None")
+            out.line("let $reasons_var: Vec<str> = []")
+            return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
+        }
+        let parts: Vec<str> = []
+        for bi in 0..branch_keys.len() {
+            parts.push("u_a == ${str_literal(branch_keys[bi].clone())}")
+        }
+        let joined: str = std.text.join(parts, " || ")
+        out.line("let $pass_var: bool = match $active_var {")
+        out.indent += 1
+        out.line(".None => true")
+        out.line(".Some(u_a) => $joined")
+        out.indent -= 1
+        out.line("}")
+        out.line("let $reason_var: Option<str> = if $pass_var { .None } else {")
+        out.indent += 1
+        out.line("match $active_var {")
+        out.indent += 1
+        out.line(".Some(u_a) => .Some(\"conflicts with $$u_a strategy\")")
+        out.line(".None => .None")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.line("let $reasons_var: Vec<str> = if $reason_var is .Some(u_rr) { [u_rr.clone()] } else { [] }")
+        return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
+    }
+    if rule.kind == "check" {
+        let pass_var: str = "${rid}_pass"
+        let reason_var: str = "${rid}_reason"
+        let reasons_var: str = "${rid}_reasons"
+        let spec: CheckSpec = rule.check ?? CheckSpec {}
+        let mut_resolved: str = if rule.has_reason && rule.reason.len() > 0 {
+            rule.reason.clone()
+        } else {
+            let d: str = checkop_default_reason(spec.clone())
+            if d.len() > 0 { d } else { "Invalid value" }
+        }
+        out.line("let $pass_var: bool = true")
+        if find_field(fields.clone(), target_field.clone()) is .Some(fi) {
+            let check_expr: str = emit_check_option_expr(fi.ftype, "f.${fi.ident}", spec, mut needs)
+            out.line("if u_sat_${fi.ident}(f.${fi.ident}) {")
+            out.indent += 1
+            out.line("$pass_var = $check_expr")
+            out.indent -= 1
+            out.line("}")
+        }
+        out.line("let $reason_var: Option<str> = if $pass_var { .None } else { ${reason_option_literal(mut_resolved.clone())} }")
+        out.line("let $reasons_var: Vec<str> = if $pass_var { [] } else { ${reasons_vec_literal(mut_resolved)} }")
+        return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
+    }
+    if rule.kind == "anyOf" {
+        needs.append_reasons = true
+        let pass_var: str = "${rid}_pass"
+        let reason_var: str = "${rid}_reason"
+        let reasons_var: str = "${rid}_reasons"
+        out.line("let $pass_var: bool = false")
+        out.line("let $reasons_var: Vec<str> = []")
+        for i in 0..rule.inner.len() {
+            out.line("if !$pass_var {")
+            out.indent += 1
+            let iv: RVars = emit_rule_eval(
+                mut out,
+                mut counter,
+                rule.inner[i].clone(),
+                target_field,
+                target_pos,
+                fields,
+                topo_pos,
+                conds,
+                oneofs,
+                mut needs,
+            )
+            out.line("if ${iv.pass} {")
+            out.indent += 1
+            out.line("$pass_var = true")
+            out.line("$reasons_var.clear()")
+            out.indent -= 1
+            out.line("} else {")
+            out.indent += 1
+            out.line("u_append_failure_reasons(mut $reasons_var, ${iv.reasons}, ${iv.reason})")
+            out.indent -= 1
+            out.line("}")
+            out.indent -= 1
+            out.line("}")
+        }
+        out.line("let $reason_var: Option<str> = if $pass_var { .None } else {")
+        out.indent += 1
+        out.line("if $reasons_var.len() > 0 { .Some($reasons_var[0].clone()) } else { .None }")
+        out.indent -= 1
+        out.line("}")
+        return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
+    }
+    if rule.kind == "eitherOf" {
+        needs.append_reasons = true
+        let pass_var: str = "${rid}_pass"
+        let reason_var: str = "${rid}_reason"
+        let reasons_var: str = "${rid}_reasons"
+        let branch_ok: Vec<str> = []
+        let branch_reasons: Vec<str> = []
+        for bi in 0..rule.branch_rules.len() {
+            let ok_name: str = "${rid}_b${bi}_ok"
+            let br_name: str = "${rid}_b${bi}_reasons"
+            branch_ok.push(ok_name.clone())
+            branch_reasons.push(br_name.clone())
+            out.line("let $ok_name: bool = true")
+            out.line("let $br_name: Vec<str> = []")
+            for ri in 0..rule.branch_rules[bi].rules.len() {
+                let iv: RVars = emit_rule_eval(
+                    mut out,
+                    mut counter,
+                    rule.branch_rules[bi].rules[ri].clone(),
+                    target_field,
+                    target_pos,
+                    fields,
+                    topo_pos,
+                    conds,
+                    oneofs,
+                    mut needs,
+                )
+                out.line("if !${iv.pass} {")
+                out.indent += 1
+                out.line("$ok_name = false")
+                out.line("u_append_failure_reasons(mut $br_name, ${iv.reasons}, ${iv.reason})")
+                out.indent -= 1
+                out.line("}")
+            }
+        }
+        out.line("let $pass_var: bool = false")
+        out.line("let $reasons_var: Vec<str> = []")
+        for bi in 0..branch_ok.len() {
+            out.line("if !$pass_var {")
+            out.indent += 1
+            out.line("if ${branch_ok[bi]} {")
+            out.indent += 1
+            out.line("$pass_var = true")
+            out.line("$reasons_var.clear()")
+            out.indent -= 1
+            out.line("} else {")
+            out.indent += 1
+            out.line("u_append_failure_reasons(mut $reasons_var, ${branch_reasons[bi]}, .None)")
+            out.indent -= 1
+            out.line("}")
+            out.indent -= 1
+            out.line("}")
+        }
+        out.line("let $reason_var: Option<str> = if $pass_var { .None } else {")
+        out.indent += 1
+        out.line("if $reasons_var.len() > 0 { .Some($reasons_var[0].clone()) } else { .None }")
+        out.indent -= 1
+        out.line("}")
+        return RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
+    }
+    let pass_var: str = "${rid}_pass"
+    let reason_var: str = "${rid}_reason"
+    let reasons_var: str = "${rid}_reasons"
+    out.line("let $pass_var: bool = true")
+    out.line("let $reason_var: Option<str> = .None")
+    out.line("let $reasons_var: Vec<str> = []")
+    RVars { pass: pass_var, reason: reason_var, reasons: reasons_var }
+}

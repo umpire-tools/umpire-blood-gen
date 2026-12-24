@@ -1,0 +1,11 @@
+namespace umpire_gen
+
+/// Error is the single failure type for schema parsing, validation, code
+/// generation, and generated check/challenge functions.
+pub struct Error {
+    pub message: str
+}
+
+pub fn Error.new(message: str) -> Error {
+    Error { message: message.clone() }
+}

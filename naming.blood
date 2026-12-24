@@ -1,0 +1,182 @@
+namespace umpire_gen
+
+priv fn is_upper(c: u8) -> bool {
+    c >= 'A' && c <= 'Z'
+}
+
+priv fn is_lower(c: u8) -> bool {
+    c >= 'a' && c <= 'z'
+}
+
+priv fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn is_alnum(c: u8) -> bool {
+    is_upper(c) || is_lower(c) || is_digit(c)
+}
+
+priv fn ascii_lower(c: u8) -> u8 {
+    if is_upper(c) { c + 32 } else { c }
+}
+
+priv fn ascii_upper(c: u8) -> u8 {
+    if is_lower(c) { c - 32 } else { c }
+}
+
+/// keywords lists Blood's reserved words plus retired spellings that must not
+/// appear as generated identifiers.
+pub fn is_keyword(s: str) -> bool {
+    let words: Vec<str> = [
+        "_", "namespace", "priv", "fn", "struct", "enum", "const", "test",
+        "requires", "ensures", "view", "mut", "move", "let", "if", "else",
+        "match", "loop", "for", "recur", "continue", "while", "return", "break",
+        "region", "self", "Self", "true", "false", "assert", "fail", "try",
+        "provide", "scope", "fork", "all", "race", "quote", "race_ok",
+        "with_timeout", "dyn", "buf", "simd", "String", "Substring", "is", "as",
+        "in", "where", "from", "needs", "fails", "catch", "extern", "service",
+        "layer", "bundle", "default", "trait", "impl", "type", "linear",
+        "defer", "copy", "errdefer", "shareable", "pub", "prop", "ref",
+    ]
+    words.contains(s)
+}
+
+/// to_snake converts a JSON field/condition/group name to a lowercase
+/// snake_case Blood identifier.
+pub fn to_snake(s: str) -> str {
+    let b = std.text.Builder.new()
+    let pending: bool = false
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        if is_upper(c) {
+            let prev: u8 = if i > 0 { s.byte(i - 1) } else { 0 }
+            let next: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+            let need_sep: bool = b.len() > 0 && !pending
+                && (is_lower(prev) || is_digit(prev) || (is_upper(prev) && is_lower(next)))
+            if need_sep {
+                pending = true
+            }
+            if pending && b.len() > 0 {
+                b.push_ascii(std.text.Ascii('_'))
+                pending = false
+            }
+            b.push_ascii(std.text.Ascii(ascii_lower(c)))
+        } else if is_lower(c) || is_digit(c) {
+            if pending && b.len() > 0 {
+                b.push_ascii(std.text.Ascii('_'))
+                pending = false
+            }
+            b.push_ascii(std.text.Ascii(c))
+        } else if b.len() > 0 {
+            pending = true
+        }
+    }
+    let raw: str = b.finish()
+    if raw.len() == 0 {
+        return "field"
+    }
+    raw
+}
+
+/// to_pascal converts a file stem, fixture id, or JSON name to PascalCase.
+pub fn to_pascal(s: str) -> str {
+    let b = std.text.Builder.new()
+    let pending: bool = true
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        if is_alnum(c) {
+            if pending {
+                b.push_ascii(std.text.Ascii(ascii_upper(c)))
+            } else {
+                b.push_ascii(std.text.Ascii(c))
+            }
+            pending = false
+        } else {
+            pending = true
+        }
+    }
+    let raw: str = b.finish()
+    if raw.len() == 0 {
+        return "Schema"
+    }
+    raw
+}
+
+/// safe_snake produces a valid snake_case Blood identifier, escaping keywords
+/// and leading digits.
+pub fn safe_snake(name: str) -> str {
+    let raw: str = to_snake(name)
+    let mut_base: str = if raw.byte(0) >= '0' && raw.byte(0) <= '9' { "_$raw" } else { raw }
+    if is_keyword(mut_base) {
+        "${mut_base}_"
+    } else {
+        mut_base
+    }
+}
+
+/// safe_type produces a valid UpperCamel Blood type name.
+pub fn safe_type(name: str) -> str {
+    let raw: str = to_pascal(name)
+    let first: u8 = raw.byte(0)
+    let base: str = if is_upper(first) || first == '_' { raw } else { "X$raw" }
+    if is_keyword(base) {
+        "${base}_"
+    } else {
+        base
+    }
+}
+
+/// unique_snake turns name into a valid identifier that is not in used.
+pub fn unique_snake(name: str, used: Vec<str>) -> str {
+    let candidate: str = safe_snake(name)
+    if !used.contains(candidate) {
+        return candidate
+    }
+    let n: u64 = 2
+    while used.contains("${candidate}_$n") {
+        n += 1
+    }
+    "${candidate}_$n"
+}
+
+/// str_literal renders s as a double-quoted Blood string literal, escaping
+/// quotes, backslashes, controls, and the interpolation marker.
+pub fn str_literal(s: str) -> str {
+    let b = std.text.Builder.new()
+    b.push_ascii(std.text.Ascii('"'))
+    for cp in s.chars() {
+        if cp == '$' {
+            b.push_str("$$$$")
+        } else if cp == '"' {
+            b.push_str("\\\"")
+        } else if cp == '\\' {
+            b.push_str("\\\\")
+        } else if cp == '\n' {
+            b.push_str("\\n")
+        } else if cp == '\r' {
+            b.push_str("\\r")
+        } else if cp == '\t' {
+            b.push_str("\\t")
+        } else {
+            b.push_char(std.text.Char(cp))
+        }
+    }
+    b.push_ascii(std.text.Ascii('"'))
+    b.finish()
+}
+
+/// number_literal renders an f64 as a Blood numeric literal.
+pub fn number_literal(v: f64) -> str {
+    "$v"
+}
+
+/// number_text renders a number the way JavaScript interpolates it in default
+/// validator messages: 8.0 becomes "8", 2.5 stays "2.5".
+pub fn number_text(v: f64) -> str {
+    if v == std.f64.floor(v) && v.abs() < 1000000000000000.0 {
+        let i: i64 = v.to_i64()
+        "$i"
+    } else {
+        "$v"
+    }
+}

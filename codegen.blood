@@ -1,0 +1,953 @@
+namespace umpire_gen
+
+/// Code is a line-oriented source builder with block indentation.
+pub struct Code {
+    pub lines: Vec<str> = []
+    pub indent: u64 = 0
+}
+
+pub fn Code.new() -> Code {
+    Code {}
+}
+
+pub fn Code.line(mut c: Code, text: str) {
+    let pad: str = if c.indent > 0 {
+        std.text.repeat("    ", c.indent)
+    } else {
+        ""
+    }
+    c.lines.push("${pad}${text}")
+}
+
+pub fn Code.text(c: Code) -> str {
+    let joined: str = std.text.join(c.lines.clone(), "\n")
+    "${joined}\n"
+}
+
+/// Config controls generated Blood names.
+pub struct Config {
+    pub namespace_name: str = ""
+    pub schema_name: str = ""
+    pub fields_name: Option<str> = .None
+    pub conditions_name: Option<str> = .None
+}
+
+priv fn is_ns_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+priv fn valid_namespace(ns: str) -> bool {
+    if ns.len() == 0 {
+        return false
+    }
+    let seg_len: u64 = 0
+    for i in 0..ns.len() + 1 {
+        if i == ns.len() || ns.byte(i) == '.' {
+            if seg_len == 0 {
+                return false
+            }
+            seg_len = 0
+            continue
+        }
+        let c: u8 = ns.byte(i)
+        if !is_ns_char(c) {
+            return false
+        }
+        if seg_len == 0 && c >= '0' && c <= '9' {
+            return false
+        }
+        seg_len += 1
+    }
+    true
+}
+
+priv fn find_oneof_active(oneofs: Vec<OneOfInfo>, group: str) -> str {
+    for i in 0..oneofs.len() {
+        if oneofs[i].group == group {
+            return oneofs[i].active.clone()
+        }
+    }
+    ""
+}
+
+priv fn emit_decode_assignment(mut out: Code, ident: str, ftype: FieldType) {
+    if ftype is .Str {
+        out.line("if values[i] is .Str { value: u_s } {")
+        out.indent += 1
+        out.line("out.$ident = .Some(u_s.clone())")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    if ftype is .F64 {
+        out.line("let u_num = values[i].as_f64()")
+        out.line("if u_num is .Some(u_n) { out.$ident = .Some(u_n) }")
+        return
+    }
+    if ftype is .Bool {
+        out.line("if values[i] is .Bool { value: u_b } {")
+        out.indent += 1
+        out.line("out.$ident = .Some(u_b)")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    if ftype is .VecStr {
+        out.line("if values[i] is .List { items: u_items } {")
+        out.indent += 1
+        out.line("let u_xs: Vec<str> = []")
+        out.line("let u_ok: bool = true")
+        out.line("for u_it in u_items.view_of() {")
+        out.indent += 1
+        out.line("if u_it is .Str { value: u_s } {")
+        out.indent += 1
+        out.line("u_xs.push(u_s.clone())")
+        out.indent -= 1
+        out.line("} else {")
+        out.indent += 1
+        out.line("u_ok = false")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.line("if u_ok { out.$ident = .Some(u_xs) }")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    if ftype is .VecF64 {
+        out.line("if values[i] is .List { items: u_items } {")
+        out.indent += 1
+        out.line("let u_xs: Vec<f64> = []")
+        out.line("let u_ok: bool = true")
+        out.line("for u_it in u_items.view_of() {")
+        out.indent += 1
+        out.line("let u_nv = u_it.as_f64()")
+        out.line("if u_nv is .Some(u_n) {")
+        out.indent += 1
+        out.line("u_xs.push(u_n)")
+        out.indent -= 1
+        out.line("} else {")
+        out.indent += 1
+        out.line("u_ok = false")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.line("if u_ok { out.$ident = .Some(u_xs) }")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    if ftype is .VecValue {
+        out.line("if values[i] is .List { items: u_items } {")
+        out.indent += 1
+        out.line("let u_xs: Vec<std.json.Value> = []")
+        out.line("for u_it in u_items.view_of() {")
+        out.indent += 1
+        out.line("u_xs.push(u_it.clone())")
+        out.indent -= 1
+        out.line("}")
+        out.line("out.$ident = .Some(u_xs)")
+        out.indent -= 1
+        out.line("}")
+        return
+    }
+    out.line("if values[i] is .Null {")
+    out.indent += 1
+    out.line("out.$ident = .None")
+    out.indent -= 1
+    out.line("} else {")
+    out.indent += 1
+    out.line("out.$ident = .Some(values[i].clone())")
+    out.indent -= 1
+    out.line("}")
+}
+
+priv fn ftype_is_copy(t: FieldType) -> bool {
+    t is .Bool || t is .F64
+}
+
+priv fn emit_fields_struct(mut out: Code, fields: Vec<FieldInfo>, fields_name: str) {
+    let all_copy: bool = fields.len() > 0
+    for i in 0..fields.len() {
+        if !ftype_is_copy(fields[i].ftype) {
+            all_copy = false
+        }
+    }
+    if all_copy {
+        out.line("@derive(Copy)")
+    }
+    out.line("pub struct $fields_name {")
+    out.indent += 1
+    for i in 0..fields.len() {
+        let fi: FieldInfo = fields[i].clone()
+        out.line("pub ${fi.ident}: Option<${fi.ftype.blood_type()}> = .None")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("pub fn $fields_name.default() -> $fields_name {")
+    out.indent += 1
+    out.line("$fields_name {}")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("pub fn $fields_name.from_json_object(obj: std.json.Value) -> $fields_name {")
+    out.indent += 1
+    out.line("let out: $fields_name = $fields_name.default()")
+    out.line("if obj is .Object { keys, values } {")
+    out.indent += 1
+    out.line("for i in 0..keys.len() {")
+    out.indent += 1
+    for i in 0..fields.len() {
+        let fi: FieldInfo = fields[i].clone()
+        let head: str = if i == 0 { "if" } else { "} else if" }
+        out.line("$head keys[i] == ${str_literal(fi.json_name.clone())} {")
+        out.indent += 1
+        emit_decode_assignment(mut out, fi.ident.clone(), fi.ftype)
+        out.indent -= 1
+    }
+    if fields.len() > 0 {
+        out.line("}")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("out")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn emit_conditions_struct(mut out: Code, conds: Vec<ConditionInfo>, cond_name: str) {
+    let all_copy: bool = true
+    for i in 0..conds.len() {
+        if !ftype_is_copy(conds[i].ctype) {
+            all_copy = false
+        }
+    }
+    if all_copy {
+        out.line("@derive(Copy)")
+    }
+    out.line("pub struct $cond_name {")
+    out.indent += 1
+    for i in 0..conds.len() {
+        let ci: ConditionInfo = conds[i].clone()
+        out.line("pub ${ci.ident}: Option<${ci.ctype.blood_type()}> = .None")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("pub fn $cond_name.default() -> $cond_name {")
+    out.indent += 1
+    out.line("$cond_name {}")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("pub fn $cond_name.from_json_object(obj: std.json.Value) -> $cond_name {")
+    out.indent += 1
+    out.line("let out: $cond_name = $cond_name.default()")
+    out.line("if obj is .Object { keys, values } {")
+    out.indent += 1
+    out.line("for i in 0..keys.len() {")
+    out.indent += 1
+    for i in 0..conds.len() {
+        let ci: ConditionInfo = conds[i].clone()
+        let head: str = if i == 0 { "if" } else { "} else if" }
+        out.line("$head keys[i] == ${str_literal(ci.json_name.clone())} {")
+        out.indent += 1
+        emit_decode_assignment(mut out, ci.ident.clone(), ci.ctype)
+        out.indent -= 1
+    }
+    if conds.len() > 0 {
+        out.line("}")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("out")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn emit_availability_struct(
+    mut out: Code,
+    fields: Vec<FieldInfo>,
+    avail_name: str,
+    oneofs: Vec<OneOfInfo>,
+) {
+    out.line("pub struct $avail_name {")
+    out.indent += 1
+    for i in 0..fields.len() {
+        out.line("pub ${fields[i].ident}: FieldStatus")
+    }
+    for i in 0..oneofs.len() {
+        out.line("pub ${oneofs[i].active}: Option<str> = .None")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("pub fn $avail_name.to_value(a: $avail_name) -> std.json.Value {")
+    out.indent += 1
+    out.line("let keys: buf<str> = std.buf.new<str>()")
+    out.line("let vals: buf<std.json.Value> = std.buf.new<std.json.Value>()")
+    for i in 0..fields.len() {
+        let fi: FieldInfo = fields[i].clone()
+        out.line("std.buf.push(mut keys, ${str_literal(fi.json_name.clone())})")
+        out.line("std.buf.push(mut vals, FieldStatus.to_value(a.${fi.ident}))")
+    }
+    out.line(".Object { keys: keys, values: vals }")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn emit_field_status_type(mut out: Code) {
+    out.line("pub struct Error {")
+    out.indent += 1
+    out.line("pub message: str")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("pub struct FieldStatus {")
+    out.indent += 1
+    out.line("pub enabled: bool")
+    out.line("pub required: bool")
+    out.line("pub satisfied: bool")
+    out.line("pub fair: bool")
+    out.line("pub reason: Option<str>")
+    out.line("pub reasons: Vec<str>")
+    out.line("pub valid: Option<bool>")
+    out.line("pub error: Option<str>")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+    out.line("pub fn FieldStatus.to_value(s: FieldStatus) -> std.json.Value {")
+    out.indent += 1
+    out.line("let keys: buf<str> = std.buf.new<str>()")
+    out.line("let vals: buf<std.json.Value> = std.buf.new<std.json.Value>()")
+    out.line("std.buf.push(mut keys, \"enabled\")")
+    out.line("std.buf.push(mut vals, .Bool { value: s.enabled })")
+    out.line("std.buf.push(mut keys, \"required\")")
+    out.line("std.buf.push(mut vals, .Bool { value: s.required })")
+    out.line("std.buf.push(mut keys, \"satisfied\")")
+    out.line("std.buf.push(mut vals, .Bool { value: s.satisfied })")
+    out.line("std.buf.push(mut keys, \"fair\")")
+    out.line("std.buf.push(mut vals, .Bool { value: s.fair })")
+    out.line("std.buf.push(mut keys, \"reason\")")
+    out.line("if s.reason is .Some(u_r) {")
+    out.indent += 1
+    out.line("std.buf.push(mut vals, .Str { value: u_r.clone() })")
+    out.indent -= 1
+    out.line("} else {")
+    out.indent += 1
+    out.line("std.buf.push(mut vals, .Null)")
+    out.indent -= 1
+    out.line("}")
+    out.line("std.buf.push(mut keys, \"reasons\")")
+    out.line("let rs: buf<std.json.Value> = std.buf.new<std.json.Value>()")
+    out.line("for u_item in s.reasons {")
+    out.indent += 1
+    out.line("std.buf.push(mut rs, .Str { value: u_item.clone() })")
+    out.indent -= 1
+    out.line("}")
+    out.line("std.buf.push(mut vals, .List { items: rs })")
+    out.line("if s.valid is .Some(u_v) {")
+    out.indent += 1
+    out.line("std.buf.push(mut keys, \"valid\")")
+    out.line("std.buf.push(mut vals, .Bool { value: u_v })")
+    out.indent -= 1
+    out.line("}")
+    out.line("if s.error is .Some(u_e) {")
+    out.indent += 1
+    out.line("std.buf.push(mut keys, \"error\")")
+    out.line("std.buf.push(mut vals, .Str { value: u_e.clone() })")
+    out.indent -= 1
+    out.line("}")
+    out.line(".Object { keys: keys, values: vals }")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn emit_require_helper(mut out: Code, name: str, ty: str, var: str, ret_expr: str) {
+    out.line("")
+    out.line("priv fn $name(v: Option<$ty>, name: str) -> $ty fails { Error } {")
+    out.indent += 1
+    out.line("if v is .Some($var) {")
+    out.indent += 1
+    out.line(ret_expr)
+    out.indent -= 1
+    out.line("} else {")
+    out.indent += 1
+    out.line("fail Error { message: \"Missing runtime condition \\\"$$name\\\"\" }")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+}
+
+priv fn emit_json_helpers(mut out: Code, needs: Needs) {
+    if needs.json_equal {
+        out.line("")
+        out.line("priv fn u_json_equal(a: std.json.Value, b: std.json.Value) -> bool {")
+        out.indent += 1
+        out.line("match a {")
+        out.indent += 1
+        out.line(".Null => b is .Null")
+        out.line(".Bool { value: x } => if b is .Bool { value: y } { x == y } else { false }")
+        out.line(".Number { .. } => {")
+        out.indent += 1
+        out.line("let n = a.as_f64()")
+        out.line("if b.as_f64() is .Some(m) && n is .Some(x) { x == m } else { false }")
+        out.indent -= 1
+        out.line("}")
+        out.line(".Str { value: x } => if b is .Str { value: y } { x == y } else { false }")
+        out.line(".List { items: xs } => {")
+        out.indent += 1
+        out.line("if b is .List { items: ys } {")
+        out.indent += 1
+        out.line("if xs.len() != ys.len() { return false }")
+        out.line("for i in 0..xs.len() {")
+        out.indent += 1
+        out.line("if !u_json_equal(xs[i], ys[i]) { return false }")
+        out.indent -= 1
+        out.line("}")
+        out.line("return true")
+        out.indent -= 1
+        out.line("}")
+        out.line("false")
+        out.indent -= 1
+        out.line("}")
+        out.line(".Object { keys: ks, values: vs } => {")
+        out.indent += 1
+        out.line("if b is .Object { keys: k2, values: v2 } {")
+        out.indent += 1
+        out.line("if ks.len() != k2.len() { return false }")
+        out.line("for i in 0..ks.len() {")
+        out.indent += 1
+        out.line("let found: bool = for j in 0..k2.len() {")
+        out.indent += 1
+        out.line("if k2[j] == ks[i] {")
+        out.indent += 1
+        out.line("if !u_json_equal(vs[i], v2[j]) { return false }")
+        out.line("break true")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("} else {")
+        out.indent += 1
+        out.line("false")
+        out.indent -= 1
+        out.line("}")
+        out.line("if !found { return false }")
+        out.indent -= 1
+        out.line("}")
+        out.line("return true")
+        out.indent -= 1
+        out.line("}")
+        out.line("false")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+    }
+    if needs.json_list_contains {
+        out.line("")
+        out.line("priv fn u_json_list_contains(items: [std.json.Value], needle: std.json.Value) -> bool {")
+        out.indent += 1
+        out.line("for u_it in items {")
+        out.indent += 1
+        out.line("if u_json_equal(u_it, needle) { return true }")
+        out.indent -= 1
+        out.line("}")
+        out.line("false")
+        out.indent -= 1
+        out.line("}")
+    }
+    if needs.json_truthy {
+        out.line("")
+        out.line("priv fn u_json_truthy(v: std.json.Value) -> bool {")
+        out.indent += 1
+        out.line("match v {")
+        out.indent += 1
+        out.line(".Null => false")
+        out.line(".Bool { value: b } => b")
+        out.line(".Number { .. } => if v.as_f64() is .Some(n) { n != 0.0 } else { false }")
+        out.line(".Str { value: s } => s.len() > 0")
+        out.line(".List { .. } => true")
+        out.line(".Object { .. } => true")
+        out.indent -= 1
+        out.line("}")
+        out.indent -= 1
+        out.line("}")
+    }
+}
+
+priv fn emit_oneof_helper(mut out: Code, needs: Needs) {
+    if !needs.oneof_resolve {
+        return
+    }
+    out.line("")
+    out.line("priv fn u_oneof_resolve(satisfied: Vec<str>, previously: Vec<str>) -> Option<str> {")
+    out.indent += 1
+    out.line("if satisfied.len() == 0 {")
+    out.indent += 1
+    out.line(".None")
+    out.indent -= 1
+    out.line("} else if satisfied.len() == 1 {")
+    out.indent += 1
+    out.line(".Some(satisfied[0].clone())")
+    out.indent -= 1
+    out.line("} else {")
+    out.indent += 1
+    out.line("let newly: Vec<str> = []")
+    out.line("for name in satisfied {")
+    out.indent += 1
+    out.line("if previously.len() == 0 || !previously.contains(name) {")
+    out.indent += 1
+    out.line("newly.push(name.clone())")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("if newly.len() == 1 { .Some(newly[0].clone()) } else { .Some(satisfied[0].clone()) }")
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+}
+
+priv fn branch_sat_expr(branch: Branch, fields: Vec<FieldInfo>, receiver: str) -> str {
+    let parts: Vec<str> = []
+    for i in 0..branch.fields.len() {
+        if find_field(fields, branch.fields[i].clone()) is .Some(fi) {
+            parts.push("u_sat_${fi.ident}($receiver.${fi.ident})")
+        }
+    }
+    if parts.len() == 0 {
+        return "false"
+    }
+    "(${std.text.join(parts, " || ")})"
+}
+
+priv fn emit_oneof_active(
+    mut out: Code,
+    idx: u64,
+    rule: Rule,
+    fields: Vec<FieldInfo>,
+    active: str,
+) {
+    out.line("let u_of${idx}_satisfied: Vec<str> = []")
+    out.line("let u_of${idx}_previously: Vec<str> = []")
+    for bi in 0..rule.branches.len() {
+        let branch: Branch = rule.branches[bi].clone()
+        let sat: str = branch_sat_expr(branch.clone(), fields, "f")
+        out.line("let u_of${idx}_b${bi}: bool = $sat")
+        out.line("if u_of${idx}_b${bi} { u_of${idx}_satisfied.push(${str_literal(branch.name.clone())}) }")
+    }
+    if rule.branches.len() > 0 {
+        out.line("if prev is .Some(u_p) {")
+        out.indent += 1
+        for bi in 0..rule.branches.len() {
+            let branch: Branch = rule.branches[bi].clone()
+            let sat: str = branch_sat_expr(branch.clone(), fields, "u_p")
+            out.line("let u_of${idx}_p${bi}: bool = $sat")
+            out.line("if u_of${idx}_p${bi} { u_of${idx}_previously.push(${str_literal(branch.name.clone())}) }")
+        }
+        out.indent -= 1
+        out.line("}")
+    }
+    out.line("let $active: Option<str> = u_oneof_resolve(u_of${idx}_satisfied, u_of${idx}_previously)")
+}
+
+priv fn emit_check_function(
+    mut out: Code,
+    schema: Schema,
+    fields: Vec<FieldInfo>,
+    conds: Vec<ConditionInfo>,
+    topo_names: Vec<str>,
+    topo_pos: Vec<u64>,
+    oneofs: Vec<OneOfInfo>,
+    fields_name: str,
+    cond_name: str,
+    avail_name: str,
+    mut needs: Needs,
+) {
+    out.line("pub fn check(f: $fields_name, c: $cond_name, prev: Option<$fields_name>) -> $avail_name fails { Error } {")
+    out.indent += 1
+    out.line("let _ = prev")
+
+    let seen_groups: Vec<str> = []
+    let mut_of_idx: u64 = 0
+    for ri in 0..schema.rules.len() {
+        let rule: Rule = schema.rules[ri].clone()
+        if rule.kind == "oneOf" && !seen_groups.contains(rule.group.clone()) {
+            seen_groups.push(rule.group.clone())
+            let active: str = find_oneof_active(oneofs, rule.group.clone())
+            if active.len() > 0 {
+                needs.oneof_resolve = true
+                emit_oneof_active(mut out, mut_of_idx, rule, fields, active)
+                mut_of_idx += 1
+            }
+        }
+    }
+
+    let mut_counter: u64 = 0
+    for pi in 0..topo_names.len() {
+        let field_name: str = topo_names[pi].clone()
+        if find_field(fields, field_name.clone()) is .Some(fi) {
+            let fref: str = "f.${fi.ident}"
+            out.line("let ${fi.ident}_sat: bool = u_sat_${fi.ident}($fref)")
+            out.line("let ${fi.ident}_enabled: bool = true")
+            out.line("let ${fi.ident}_fair: bool = true")
+            out.line("let ${fi.ident}_reason: Option<str> = .None")
+            out.line("let ${fi.ident}_reasons: Vec<str> = []")
+
+            for gri in 0..schema.rules.len() {
+                let rule: Rule = schema.rules[gri].clone()
+                if rule.constraint == "fair" {
+                    continue
+                }
+                if !rule.targets.contains(field_name) {
+                    continue
+                }
+                needs.append_reasons = true
+                let rv: RVars = emit_rule_eval(
+                    mut out,
+                    mut mut_counter,
+                    rule,
+                    field_name,
+                    pi,
+                    fields,
+                    topo_pos,
+                    conds,
+                    oneofs,
+                    mut needs,
+                )
+                out.line("if !${rv.pass} {")
+                out.indent += 1
+                out.line("${fi.ident}_enabled = false")
+                out.line("if ${fi.ident}_reason is .None { ${fi.ident}_reason = ${rv.reason}.clone() }")
+                out.line("u_append_failure_reasons(mut ${fi.ident}_reasons, ${rv.reasons}, ${rv.reason})")
+                out.indent -= 1
+                out.line("}")
+            }
+
+            let mut_fair_count: u64 = 0
+            for fri in 0..schema.rules.len() {
+                let rule: Rule = schema.rules[fri].clone()
+                if rule.constraint == "fair" && rule.targets.contains(field_name) {
+                    mut_fair_count += 1
+                }
+            }
+            if mut_fair_count > 0 {
+                out.line("if ${fi.ident}_enabled {")
+                out.indent += 1
+                for fri in 0..schema.rules.len() {
+                    let rule: Rule = schema.rules[fri].clone()
+                    if rule.constraint != "fair" || !rule.targets.contains(field_name) {
+                        continue
+                    }
+                    needs.append_reasons = true
+                    let rv: RVars = emit_rule_eval(
+                        mut out,
+                        mut mut_counter,
+                        rule,
+                        field_name,
+                        pi,
+                        fields,
+                        topo_pos,
+                        conds,
+                        oneofs,
+                        mut needs,
+                    )
+                    out.line("if !${rv.pass} {")
+                    out.indent += 1
+                    out.line("${fi.ident}_fair = false")
+                    out.line("if ${fi.ident}_reason is .None { ${fi.ident}_reason = ${rv.reason}.clone() }")
+                    out.line("u_append_failure_reasons(mut ${fi.ident}_reasons, ${rv.reasons}, ${rv.reason})")
+                    out.indent -= 1
+                    out.line("}")
+                }
+                out.indent -= 1
+                out.line("}")
+            }
+
+            if schema.validator_for(fi.json_name.clone()) is .Some(v) {
+                let check_expr: str = emit_check_option_expr(fi.ftype, fref.clone(), v.spec.clone(), mut needs)
+                out.line("let ${fi.ident}_checked: bool = ${fi.ident}_enabled && ${fi.ident}_sat")
+                out.line("let ${fi.ident}_validator_ok: bool = false")
+                out.line("if ${fi.ident}_checked {")
+                out.indent += 1
+                out.line("${fi.ident}_validator_ok = $check_expr")
+                out.indent -= 1
+                out.line("}")
+            }
+        }
+    }
+
+    out.line("$avail_name {")
+    out.indent += 1
+    for i in 0..fields.len() {
+        let fi: FieldInfo = fields[i].clone()
+        out.line("${fi.ident}: FieldStatus {")
+        out.indent += 1
+        out.line("enabled: ${fi.ident}_enabled,")
+        if fi.required {
+            out.line("required: ${fi.ident}_enabled,")
+        } else {
+            out.line("required: false,")
+        }
+        out.line("satisfied: ${fi.ident}_sat,")
+        out.line("fair: ${fi.ident}_fair,")
+        out.line("reason: ${fi.ident}_reason,")
+        out.line("reasons: ${fi.ident}_reasons,")
+        if schema.validator_for(fi.json_name.clone()) is .Some(v) {
+            out.line("valid: if ${fi.ident}_checked { .Some(${fi.ident}_validator_ok) } else { .None },")
+            let err_lit: str = if v.has_error { ".Some(${str_literal(v.error)})" } else { ".None" }
+            out.line("error: if ${fi.ident}_checked && !${fi.ident}_validator_ok { $err_lit } else { .None },")
+        } else {
+            out.line("valid: .None,")
+            out.line("error: .None,")
+        }
+        out.indent -= 1
+        out.line("},")
+    }
+    for i in 0..oneofs.len() {
+        out.line("${oneofs[i].active}: ${oneofs[i].active},")
+    }
+    out.indent -= 1
+    out.line("}")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+priv fn challenge_lines(schema: Schema, field_name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for ri in 0..schema.rules.len() {
+        let rule: Rule = schema.rules[ri].clone()
+        if !rule.targets.contains(field_name) {
+            continue
+        }
+        if rule.kind == "enabledWhen" {
+            let text: str = if rule.has_reason && rule.reason.len() > 0 {
+                "${rule.reason}"
+            } else {
+                "condition not met"
+            }
+            out.push("* enabledWhen: $text")
+        } else if rule.kind == "fairWhen" {
+            let text: str = if rule.has_reason && rule.reason.len() > 0 {
+                "${rule.reason}"
+            } else {
+                "selection is no longer valid"
+            }
+            out.push("* fairWhen: $text")
+        } else if rule.kind == "disables" {
+            let fallback: str = if rule.source.len() > 0 {
+                "overridden by ${rule.source}"
+            } else {
+                "overridden by condition"
+            }
+            let text: str = if rule.has_reason && rule.reason.len() > 0 {
+                "${rule.reason}"
+            } else {
+                fallback
+            }
+            out.push("* disables: $text")
+        } else if rule.kind == "requires" {
+            for di in 0..rule.deps.len() {
+                let d: Dep = rule.deps[di].clone()
+                let fallback: str = if d.field.len() > 0 {
+                    "requires ${d.field}"
+                } else {
+                    "required condition not met"
+                }
+                let text: str = if rule.has_reason && rule.reason.len() > 0 {
+                    "${rule.reason}"
+                } else {
+                    fallback
+                }
+                if d.field.len() > 0 {
+                    out.push("* requires ${d.field}: $text")
+                } else {
+                    out.push("* requires expression: $text")
+                }
+            }
+        } else if rule.kind == "check" {
+            let spec: CheckSpec = rule.check ?? CheckSpec {}
+            let text: str = if rule.has_reason && rule.reason.len() > 0 {
+                "${rule.reason}"
+            } else {
+                checkop_default_reason(spec)
+            }
+            out.push("* check: $text")
+        } else if rule.kind == "oneOf" {
+            out.push("* oneOf: branch conflict check")
+        } else if rule.kind == "anyOf" {
+            out.push("* anyOf: alternatives")
+        } else if rule.kind == "eitherOf" {
+            out.push("* eitherOf: alternatives")
+        }
+    }
+    out
+}
+
+priv fn emit_challenge_function(
+    mut out: Code,
+    schema: Schema,
+    fields: Vec<FieldInfo>,
+    fields_name: str,
+    cond_name: str,
+) {
+    out.line("pub fn challenge(field: str, f: $fields_name, c: $cond_name, prev: Option<$fields_name>) -> str fails { Error } {")
+    out.indent += 1
+    out.line("let avail = check(f, c, prev)?")
+    out.line("let out: str = \"\"")
+    for i in 0..fields.len() {
+        let fi: FieldInfo = fields[i].clone()
+        out.line("if field == ${str_literal(fi.json_name.clone())} || field == ${str_literal(fi.ident.clone())} {")
+        out.indent += 1
+        out.line("if avail.${fi.ident}.reason is .Some(u_r) {")
+        out.indent += 1
+        out.line("out.push(\"* \")")
+        out.line("out.push(u_r)")
+        out.line("out.push(\"\\n\")")
+        out.indent -= 1
+        out.line("}")
+        let lines: Vec<str> = challenge_lines(schema, fi.json_name.clone())
+        for li in 0..lines.len() {
+            out.line("out.push(${str_literal("${lines[li]}\n")})")
+        }
+        out.line("return out")
+        out.indent -= 1
+        out.line("}")
+    }
+    out.line("\"unknown field: $$field\"")
+    out.indent -= 1
+    out.line("}")
+    out.line("")
+}
+
+/// generate compiles an Umpire v1.2.0 schema JSON into Blood source.
+pub fn generate(schema_json: str, cfg: Config) -> str fails { Error } {
+    let schema: Schema = parse_schema(schema_json)?
+    if !valid_namespace(cfg.namespace_name.clone()) {
+        fail Error { message: "invalid namespace \"${cfg.namespace_name}\"" }
+    }
+    let schema_name: str = if cfg.schema_name.len() > 0 {
+        safe_type(cfg.schema_name.clone())
+    } else {
+        "Schema"
+    }
+    let fields_name: str = if cfg.fields_name is .Some(fname) && fname.len() > 0 {
+        fname
+    } else {
+        "${schema_name}Fields"
+    }
+    let cond_name: str = if cfg.conditions_name is .Some(cname) && cname.len() > 0 {
+        cname
+    } else {
+        "${schema_name}Conditions"
+    }
+    let avail_name: str = "${schema_name}Availability"
+
+    let fields: Vec<FieldInfo> = infer_fields(schema.clone())
+    let conds: Vec<ConditionInfo> = infer_conditions(schema.clone())
+    let topo_names: Vec<str> = compute_topo(schema.clone())?
+    let topo_pos: Vec<u64> = []
+    for i in 0..fields.len() {
+        topo_pos.push(0)
+    }
+    for pos in 0..topo_names.len() {
+        if field_position(fields, topo_names[pos].clone()) is .Some(idx) {
+            topo_pos[idx] = pos
+        }
+    }
+
+    let oneofs: Vec<OneOfInfo> = []
+    let used: Vec<str> = []
+    for i in 0..fields.len() {
+        used.push(fields[i].ident.clone())
+    }
+    let seen_groups: Vec<str> = []
+    for ri in 0..schema.rules.len() {
+        let rule: Rule = schema.rules[ri].clone()
+        if rule.kind == "oneOf" && !seen_groups.contains(rule.group.clone()) {
+            seen_groups.push(rule.group.clone())
+            let active: str = unique_snake("active_${rule.group}", used.clone())
+            used.push(active.clone())
+            oneofs.push(OneOfInfo { group: rule.group.clone(), active: active })
+        }
+    }
+
+    let head: Code = Code.new()
+    head.line("// Code generated by umpire-blood-gen; DO NOT EDIT.")
+    head.line("")
+    head.line("namespace ${cfg.namespace_name}")
+    head.line("")
+    emit_field_status_type(mut head)
+
+    let types: Code = Code.new()
+    emit_fields_struct(mut types, fields.clone(), fields_name.clone())
+    emit_conditions_struct(mut types, conds.clone(), cond_name.clone())
+    emit_availability_struct(mut types, fields.clone(), avail_name.clone(), oneofs.clone())
+
+    let needs: Needs = Needs {}
+    let check_code: Code = Code.new()
+    emit_check_function(
+        mut check_code,
+        schema.clone(),
+        fields.clone(),
+        conds.clone(),
+        topo_names,
+        topo_pos,
+        oneofs.clone(),
+        fields_name.clone(),
+        cond_name.clone(),
+        avail_name,
+        mut needs,
+    )
+    let challenge_code: Code = Code.new()
+    emit_challenge_function(mut challenge_code, schema.clone(), fields.clone(), fields_name, cond_name)
+
+    let helpers: Code = Code.new()
+    if needs.require_bool {
+        emit_require_helper(mut helpers, "u_req_bool", "bool", "u_b", "u_b")
+    }
+    if needs.require_str {
+        emit_require_helper(mut helpers, "u_req_str", "str", "u_s", "u_s.clone()")
+    }
+    if needs.require_f64 {
+        emit_require_helper(mut helpers, "u_req_f64", "f64", "u_n", "u_n")
+    }
+    if needs.require_vec_str {
+        emit_require_helper(mut helpers, "u_req_vec_str", "Vec<str>", "u_xs", "u_xs.clone()")
+    }
+    if needs.require_vec_f64 {
+        emit_require_helper(mut helpers, "u_req_vec_f64", "Vec<f64>", "u_xs", "u_xs.clone()")
+    }
+    emit_json_helpers(mut helpers, needs)
+    if needs.append_reasons {
+        emit_append_reasons_helper(mut helpers)
+    }
+    emit_oneof_helper(mut helpers, needs)
+    emit_check_helpers(mut helpers, needs)
+    emit_sat_helpers(mut helpers, fields.clone())
+
+    let result: str = ""
+    result.push(head.text())
+    result.push(types.text())
+    result.push(helpers.text())
+    result.push(check_code.text())
+    result.push(challenge_code.text())
+    result
+}

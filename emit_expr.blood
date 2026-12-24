@@ -1,0 +1,439 @@
+namespace umpire_gen
+
+priv fn lit_value(lit: Lit) -> str {
+    match lit {
+        .Null => "std.json.Value.Null"
+        .Bool { value: b } => if b {
+            "std.json.Value.Bool { value: true }"
+        } else {
+            "std.json.Value.Bool { value: false }"
+        }
+        .Num { value: n } => "std.json.Value.from_f64(${number_literal(n)})"
+        .Str { value: s } => "std.json.Value.Str { value: ${str_literal(s)} }"
+    }
+}
+
+priv fn lit_is_null(lit: Lit) -> bool {
+    lit is .Null
+}
+
+priv fn join_parts(parts: Vec<str>, sep: str, fallback: str) -> str {
+    if parts.len() == 0 {
+        return fallback.clone()
+    }
+    "(${std.text.join(parts, sep)})"
+}
+
+priv fn emit_eq_expr(fi: FieldInfo, lit: Lit, has_lit: bool, mut needs: Needs) -> str {
+    let fref: str = "f.${fi.ident}"
+    if fi.ftype is .Value {
+        needs.json_equal = true
+        let null_case: str = if has_lit && lit_is_null(lit.clone()) { "true" } else { "false" }
+        let lval: str = if has_lit { lit_value(lit.clone()) } else { "std.json.Value.Null" }
+        return "(match $fref { .None => $null_case, .Some(u_v) => u_json_equal(u_v, $lval) })"
+    }
+    if fi.ftype is .Str {
+        if has_lit && lit is .Str { value: s } {
+            return "(match $fref { .Some(u_s) => u_s == ${str_literal(s)}, .None => false })"
+        }
+        if has_lit && lit_is_null(lit) {
+            return "($fref is .None)"
+        }
+        return "false"
+    }
+    if fi.ftype is .F64 {
+        if has_lit && lit is .Num { value: n } {
+            return "(match $fref { .Some(u_n) => u_n == ${number_literal(n)}, .None => false })"
+        }
+        if has_lit && lit_is_null(lit) {
+            return "($fref is .None)"
+        }
+        return "false"
+    }
+    if fi.ftype is .Bool {
+        if has_lit && lit is .Bool { value: b } {
+            let btxt: str = if b { "true" } else { "false" }
+            return "(match $fref { .Some(u_b) => u_b == $btxt, .None => false })"
+        }
+        if has_lit && lit_is_null(lit) {
+            return "($fref is .None)"
+        }
+        return "false"
+    }
+    if has_lit && lit_is_null(lit) {
+        return "($fref is .None)"
+    }
+    "false"
+}
+
+priv fn emit_cmp_expr(fi: FieldInfo, op: str, lit: Lit) -> str {
+    let fref: str = "f.${fi.ident}"
+    let sym: str = if op == "gt" {
+        ">"
+    } else if op == "gte" {
+        ">="
+    } else if op == "lt" {
+        "<"
+    } else {
+        "<="
+    }
+    if lit is .Num { value: n } {
+        let num: str = number_literal(n)
+        if fi.ftype is .F64 {
+            return "(match $fref { .Some(u_n) => u_n $sym $num, .None => false })"
+        }
+        if fi.ftype is .Value {
+            return "(match $fref { .Some(u_v) => match u_v.as_f64() { .Some(u_n) => u_n $sym $num, .None => false }, .None => false })"
+        }
+    }
+    "false"
+}
+
+priv fn emit_truthy_expr(fi: FieldInfo, mut needs: Needs) -> str {
+    let fref: str = "f.${fi.ident}"
+    if fi.ftype is .Str {
+        return "(match $fref { .Some(u_s) => u_s.len() > 0, .None => false })"
+    }
+    if fi.ftype is .F64 {
+        return "(match $fref { .Some(u_n) => u_n != 0.0 && !std.f64.is_nan(u_n), .None => false })"
+    }
+    if fi.ftype is .Bool {
+        return "(match $fref { .Some(u_b) => u_b, .None => false })"
+    }
+    if fi.ftype is .VecStr || fi.ftype is .VecF64 || fi.ftype is .VecValue {
+        return "($fref is .Some(_))"
+    }
+    needs.json_truthy = true
+    "(match $fref { .Some(u_v) => u_json_truthy(u_v), .None => false })"
+}
+
+priv fn emit_in_expr(fi: FieldInfo, lits: Vec<Lit>, mut needs: Needs) -> str {
+    let fref: str = "f.${fi.ident}"
+    if fi.ftype is .VecStr || fi.ftype is .VecF64 || fi.ftype is .VecValue {
+        return "false"
+    }
+    if fi.ftype is .Value {
+        needs.json_equal = true
+        let null_match: bool = false
+        let parts: Vec<str> = []
+        for i in 0..lits.len() {
+            let lit: Lit = lits[i].clone()
+            if lit_is_null(lit.clone()) {
+                null_match = true
+            }
+            parts.push("u_json_equal(u_v, ${lit_value(lit)})")
+        }
+        let body: str = join_parts(parts, " || ", "false")
+        let null_case: str = if null_match { "true" } else { "false" }
+        return "(match $fref { .None => $null_case, .Some(u_v) => $body })"
+    }
+    let parts: Vec<str> = []
+    let null_match: bool = false
+    for i in 0..lits.len() {
+        let lit: Lit = lits[i].clone()
+        if lit_is_null(lit.clone()) {
+            null_match = true
+            continue
+        }
+        if fi.ftype is .Str && lit is .Str { value: s } {
+            parts.push("u_s == ${str_literal(s)}")
+        } else if fi.ftype is .F64 && lit is .Num { value: n } {
+            parts.push("u_n == ${number_literal(n)}")
+        } else if fi.ftype is .Bool && lit is .Bool { value: b } {
+            parts.push(if b { "u_b == true" } else { "u_b == false" })
+        }
+    }
+    let body: str = join_parts(parts, " || ", "false")
+    let null_case: str = if null_match { "true" } else { "false" }
+    let varname: str = if fi.ftype is .Str {
+        "u_s"
+    } else if fi.ftype is .F64 {
+        "u_n"
+    } else {
+        "u_b"
+    }
+    "(match $fref { .None => $null_case, .Some($varname) => $body })"
+}
+
+priv fn emit_contains_expr(fi: FieldInfo, lit: Lit, mut needs: Needs) -> str {
+    let fref: str = "f.${fi.ident}"
+    if fi.ftype is .VecStr {
+        if lit is .Str { value: s } {
+            return "(match $fref { .Some(u_xs) => u_xs.contains(${str_literal(s)}), .None => false })"
+        }
+        return "false"
+    }
+    if fi.ftype is .VecF64 {
+        if lit is .Num { value: n } {
+            return "(match $fref { .Some(u_xs) => u_xs.contains(${number_literal(n)}), .None => false })"
+        }
+        return "false"
+    }
+    if fi.ftype is .VecValue {
+        needs.json_list_contains = true
+        needs.json_equal = true
+        return "(match $fref { .Some(u_xs) => u_json_list_contains(u_xs.view_of(), ${lit_value(lit)}), .None => false })"
+    }
+    if fi.ftype is .Value {
+        needs.json_list_contains = true
+        needs.json_equal = true
+        return "(match $fref { .Some(u_v) => match u_v { .List { items: u_items } => u_json_list_contains(u_items.view_of(), ${lit_value(lit)}), _ => false }, .None => false })"
+    }
+    "false"
+}
+
+priv fn emit_cond_expr(ci: ConditionInfo, mut needs: Needs) -> str {
+    let cref: str = "c.${ci.ident}"
+    let name_lit: str = str_literal(ci.json_name.clone())
+    if ci.ctype is .Bool {
+        needs.require_bool = true
+        return "u_req_bool($cref, $name_lit)?"
+    }
+    if ci.ctype is .Str {
+        needs.require_str = true
+        return "({ let u_c = u_req_str($cref, $name_lit)?; u_c.len() > 0 })"
+    }
+    if ci.ctype is .F64 {
+        needs.require_f64 = true
+        return "({ let u_c = u_req_f64($cref, $name_lit)?; u_c != 0.0 && !std.f64.is_nan(u_c) })"
+    }
+    if ci.ctype is .VecStr {
+        needs.require_vec_str = true
+        return "({ let _u_c = u_req_vec_str($cref, $name_lit)?; true })"
+    }
+    needs.require_vec_f64 = true
+    "({ let _u_c = u_req_vec_f64($cref, $name_lit)?; true })"
+}
+
+priv fn emit_cond_eq_expr(ci: ConditionInfo, lit: Lit, mut needs: Needs) -> str {
+    let cref: str = "c.${ci.ident}"
+    let name_lit: str = str_literal(ci.json_name.clone())
+    if ci.ctype is .VecStr {
+        needs.require_vec_str = true
+        return "({ let _u_c = u_req_vec_str($cref, $name_lit)?; false })"
+    }
+    if ci.ctype is .VecF64 {
+        needs.require_vec_f64 = true
+        return "({ let _u_c = u_req_vec_f64($cref, $name_lit)?; false })"
+    }
+    if ci.ctype is .Bool {
+        needs.require_bool = true
+        if lit is .Bool { value: b } {
+            let btxt: str = if b { "true" } else { "false" }
+            return "({ let u_c = u_req_bool($cref, $name_lit)?; u_c == $btxt })"
+        }
+        return "({ let _u_c = u_req_bool($cref, $name_lit)?; false })"
+    }
+    if ci.ctype is .Str {
+        needs.require_str = true
+        if lit is .Str { value: s } {
+            return "({ let u_c = u_req_str($cref, $name_lit)?; u_c == ${str_literal(s)} })"
+        }
+        return "({ let _u_c = u_req_str($cref, $name_lit)?; false })"
+    }
+    needs.require_f64 = true
+    if lit is .Num { value: n } {
+        return "({ let u_c = u_req_f64($cref, $name_lit)?; u_c == ${number_literal(n)} })"
+    }
+    "({ let _u_c = u_req_f64($cref, $name_lit)?; false })"
+}
+
+priv fn emit_cond_in_expr(ci: ConditionInfo, lits: Vec<Lit>, mut needs: Needs) -> str {
+    let cref: str = "c.${ci.ident}"
+    let name_lit: str = str_literal(ci.json_name.clone())
+    if ci.ctype is .VecStr {
+        needs.require_vec_str = true
+        return "({ let _u_c = u_req_vec_str($cref, $name_lit)?; false })"
+    }
+    if ci.ctype is .VecF64 {
+        needs.require_vec_f64 = true
+        return "({ let _u_c = u_req_vec_f64($cref, $name_lit)?; false })"
+    }
+    let parts: Vec<str> = []
+    if ci.ctype is .Bool {
+        needs.require_bool = true
+        for i in 0..lits.len() {
+            if lits[i] is .Bool { value: b } {
+                parts.push(if b { "u_c == true" } else { "u_c == false" })
+            }
+        }
+        let body: str = join_parts(parts, " || ", "false")
+        return "({ let u_c = u_req_bool($cref, $name_lit)?; $body })"
+    }
+    if ci.ctype is .Str {
+        needs.require_str = true
+        for i in 0..lits.len() {
+            if lits[i] is .Str { value: s } {
+                parts.push("u_c == ${str_literal(s)}")
+            }
+        }
+        let body: str = join_parts(parts, " || ", "false")
+        return "({ let u_c = u_req_str($cref, $name_lit)?; $body })"
+    }
+    needs.require_f64 = true
+    for i in 0..lits.len() {
+        if lits[i] is .Num { value: n } {
+            parts.push("u_c == ${number_literal(n)}")
+        }
+    }
+    let body: str = join_parts(parts, " || ", "false")
+    "({ let u_c = u_req_f64($cref, $name_lit)?; $body })"
+}
+
+priv fn emit_field_in_cond_expr(
+    fi: FieldInfo,
+    ci: ConditionInfo,
+    mut needs: Needs,
+) -> str {
+    let fref: str = "f.${fi.ident}"
+    let cref: str = "c.${ci.ident}"
+    let name_lit: str = str_literal(ci.json_name.clone())
+    if ci.ctype is .VecStr {
+        needs.require_vec_str = true
+        if fi.ftype is .Str {
+            return "({ let u_xs = u_req_vec_str($cref, $name_lit)?; match $fref { .Some(u_s) => u_xs.contains(u_s), .None => false } })"
+        }
+        if fi.ftype is .Value {
+            return "({ let u_xs = u_req_vec_str($cref, $name_lit)?; match $fref { .Some(u_v) => match u_v { .Str { value: u_s } => u_xs.contains(u_s), _ => false }, .None => false } })"
+        }
+        return "({ let _u_xs = u_req_vec_str($cref, $name_lit)?; false })"
+    }
+    needs.require_vec_f64 = true
+    if fi.ftype is .F64 {
+        return "({ let u_xs = u_req_vec_f64($cref, $name_lit)?; match $fref { .Some(u_n) => u_xs.contains(u_n), .None => false } })"
+    }
+    if fi.ftype is .Value {
+        return "({ let u_xs = u_req_vec_f64($cref, $name_lit)?; match $fref { .Some(u_v) => match u_v.as_f64() { .Some(u_n) => u_xs.contains(u_n), .None => false }, .None => false } })"
+    }
+    "({ let _u_xs = u_req_vec_f64($cref, $name_lit)?; false })"
+}
+
+/// emit_expr compiles one expression DSL node to a Blood boolean expression.
+pub fn emit_expr(
+    e: Expr,
+    fields: Vec<FieldInfo>,
+    conds: Vec<ConditionInfo>,
+    mut needs: Needs,
+) -> str {
+    if e.op == "and" {
+        if e.exprs.len() == 0 {
+            return "true"
+        }
+        let parts: Vec<str> = []
+        for i in 0..e.exprs.len() {
+            let child: str = emit_expr(e.exprs[i].clone(), fields, conds, mut needs)
+            parts.push("($child)")
+        }
+        return "(${std.text.join(parts, " && ")})"
+    }
+    if e.op == "or" {
+        if e.exprs.len() == 0 {
+            return "false"
+        }
+        let parts: Vec<str> = []
+        for i in 0..e.exprs.len() {
+            let child: str = emit_expr(e.exprs[i].clone(), fields, conds, mut needs)
+            parts.push("($child)")
+        }
+        return "(${std.text.join(parts, " || ")})"
+    }
+    if e.op == "not" {
+        if e.exprs.len() == 0 {
+            return "false"
+        }
+        let child: str = emit_expr(e.exprs[0].clone(), fields.clone(), conds.clone(), mut needs)
+        return "!($child)"
+    }
+    if e.op == "eq" || e.op == "neq" {
+        if find_field(fields, e.field.clone()) is .Some(fi) {
+            let eq: str = emit_eq_expr(fi, e.lit.clone(), e.has_lit, mut needs)
+            if e.op == "eq" {
+                return eq
+            }
+            return "!($eq)"
+        }
+        return "false"
+    }
+    if e.op == "gt" || e.op == "gte" || e.op == "lt" || e.op == "lte" {
+        if find_field(fields, e.field.clone()) is .Some(fi) {
+            return emit_cmp_expr(fi, e.op.clone(), e.lit.clone())
+        }
+        return "false"
+    }
+    if e.op == "present" {
+        if find_field(fields, e.field.clone()) is .Some(fi) {
+            return "(f.${fi.ident} is .Some(_))"
+        }
+        return "false"
+    }
+    if e.op == "absent" {
+        if find_field(fields, e.field.clone()) is .Some(fi) {
+            return "(f.${fi.ident} is .None)"
+        }
+        return "true"
+    }
+    if e.op == "truthy" {
+        if find_field(fields, e.field.clone()) is .Some(fi) {
+            return emit_truthy_expr(fi, mut needs)
+        }
+        return "false"
+    }
+    if e.op == "falsy" {
+        if find_field(fields, e.field.clone()) is .Some(fi) {
+            let t: str = emit_truthy_expr(fi, mut needs)
+            return "!($t)"
+        }
+        return "true"
+    }
+    if e.op == "in" || e.op == "notIn" {
+        if find_field(fields, e.field.clone()) is .Some(fi) {
+            let inside: str = emit_in_expr(fi, e.lits.clone(), mut needs)
+            if e.op == "in" {
+                return inside
+            }
+            return "!($inside)"
+        }
+        return if e.op == "in" { "false" } else { "true" }
+    }
+    if e.op == "contains" {
+        if find_field(fields, e.field.clone()) is .Some(fi) {
+            return emit_contains_expr(fi, e.lit.clone(), mut needs)
+        }
+        return "false"
+    }
+    if e.op == "cond" {
+        if find_condition(conds, e.condition.clone()) is .Some(ci) {
+            return emit_cond_expr(ci, mut needs)
+        }
+        return "false"
+    }
+    if e.op == "condEq" {
+        if find_condition(conds, e.condition.clone()) is .Some(ci) {
+            return emit_cond_eq_expr(ci, e.lit.clone(), mut needs)
+        }
+        return "false"
+    }
+    if e.op == "condIn" {
+        if find_condition(conds, e.condition.clone()) is .Some(ci) {
+            return emit_cond_in_expr(ci, e.lits.clone(), mut needs)
+        }
+        return "false"
+    }
+    if e.op == "fieldInCond" {
+        if find_field(fields, e.field.clone()) is .Some(fi) {
+            if find_condition(conds, e.condition.clone()) is .Some(ci) {
+                return emit_field_in_cond_expr(fi, ci, mut needs)
+            }
+        }
+        return "false"
+    }
+    if e.op == "check" {
+        if find_field(fields, e.field.clone()) is .Some(fi) {
+            if e.check is .Some(spec) {
+                return emit_check_option_expr(fi.ftype, "f.${fi.ident}", spec, mut needs)
+            }
+        }
+        return "false"
+    }
+    "false"
+}

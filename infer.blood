@@ -1,0 +1,372 @@
+namespace umpire_gen
+
+/// FieldType is the inferred Blood value type (without the Option wrapper).
+@derive(Eq, Copy)
+pub enum FieldType {
+    Str
+    F64
+    Bool
+    VecStr
+    VecF64
+    VecValue
+    Value
+}
+
+pub fn FieldType.blood_type(t: FieldType) -> str {
+    match t {
+        .Str => "str"
+        .F64 => "f64"
+        .Bool => "bool"
+        .VecStr => "Vec<str>"
+        .VecF64 => "Vec<f64>"
+        .VecValue => "Vec<std.json.Value>"
+        .Value => "std.json.Value"
+    }
+}
+
+pub struct FieldInfo {
+    pub json_name: str = ""
+    pub ident: str = ""
+    pub ftype: FieldType = .Value
+    pub strategy: str = "present"
+    pub required: bool = false
+}
+
+pub struct ConditionInfo {
+    pub json_name: str = ""
+    pub ident: str = ""
+    pub ctype: FieldType = .Value
+}
+
+/// Needs tracks which generated helper functions the schema actually uses.
+@derive(Copy)
+pub struct Needs {
+    pub require_bool: bool = false
+    pub require_str: bool = false
+    pub require_f64: bool = false
+    pub require_vec_str: bool = false
+    pub require_vec_f64: bool = false
+    pub json_equal: bool = false
+    pub json_list_contains: bool = false
+    pub json_truthy: bool = false
+    pub check_email: bool = false
+    pub check_url: bool = false
+    pub check_matches: bool = false
+    pub check_len_ge: bool = false
+    pub check_len_le: bool = false
+    pub check_integer: bool = false
+    pub check_min: bool = false
+    pub check_max: bool = false
+    pub check_range: bool = false
+    pub oneof_resolve: bool = false
+    pub append_reasons: bool = false
+}
+
+pub fn condition_type_for(name: str) -> FieldType {
+    match name {
+        "boolean" => .Bool
+        "string" => .Str
+        "number" => .F64
+        "string[]" => .VecStr
+        "number[]" => .VecF64
+        _ => .Value
+    }
+}
+
+/// condition_elem_type returns the element type of an array condition.
+pub fn condition_elem_type(schema: Schema, cond_name: str) -> Option<FieldType> {
+    for i in 0..schema.conditions.len() {
+        if schema.conditions[i].name == cond_name {
+            let t: FieldType = condition_type_for(schema.conditions[i].cond_type)
+            if t is .VecStr {
+                return .Some(.Str)
+            }
+            if t is .VecF64 {
+                return .Some(.F64)
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+pub fn checkop_type(spec: CheckSpec, is_check_rule: bool) -> FieldType {
+    match spec.op {
+        "email" => .Str
+        "url" => .Str
+        "matches" => .Str
+        "minLength" => if is_check_rule { .VecStr } else { .Str }
+        "maxLength" => if is_check_rule { .VecStr } else { .Str }
+        "min" => .F64
+        "max" => .F64
+        "range" => .F64
+        "integer" => .F64
+        _ => .Value
+    }
+}
+
+pub fn type_from_lit(lit: Lit) -> FieldType {
+    match lit {
+        .Str { .. } => .Str
+        .Num { .. } => .F64
+        .Bool { .. } => .Bool
+        .Null => .Value
+    }
+}
+
+pub fn type_holds(t: FieldType, lit: Lit) -> bool {
+    match t {
+        .Str => lit is .Str
+        .F64 => lit is .Num
+        .Bool => lit is .Bool
+        _ => false
+    }
+}
+
+priv fn collect_expr_uses(e: Expr, field: str, mut out: Vec<Expr>) {
+    if e.field == field {
+        out.push(e.clone())
+    }
+    for i in 0..e.exprs.len() {
+        collect_expr_uses(e.exprs[i].clone(), field, mut out)
+    }
+}
+
+priv fn collect_rule_uses(r: Rule, field: str, mut out: Vec<Expr>) {
+    if r.expr is .Some(e) {
+        collect_expr_uses(e, field, mut out)
+    }
+    for i in 0..r.deps.len() {
+        if r.deps[i].expr is .Some(e) {
+            collect_expr_uses(e, field, mut out)
+        }
+    }
+    for i in 0..r.inner.len() {
+        collect_rule_uses(r.inner[i].clone(), field, mut out)
+    }
+    for i in 0..r.branch_rules.len() {
+        for j in 0..r.branch_rules[i].rules.len() {
+            collect_rule_uses(r.branch_rules[i].rules[j].clone(), field, mut out)
+        }
+    }
+}
+
+/// field_uses returns every expression node targeting field.
+pub fn field_uses(schema: Schema, field: str) -> Vec<Expr> {
+    let out: Vec<Expr> = []
+    for i in 0..schema.rules.len() {
+        collect_rule_uses(schema.rules[i].clone(), field, mut out)
+    }
+    out
+}
+
+priv fn holds_json_value(schema: Schema, uses: Vec<Expr>, t: FieldType) -> bool {
+    if t is .Value {
+        return false
+    }
+    for i in 0..uses.len() {
+        let e: Expr = uses[i].clone()
+        if e.op == "contains" {
+            return true
+        }
+        if e.op == "fieldInCond" {
+            if condition_elem_type(schema, e.condition) is .Some(elem) {
+                if elem is .Str && !(t is .Str) {
+                    return true
+                }
+                if elem is .F64 && !(t is .F64) {
+                    return true
+                }
+            }
+        }
+        if e.op == "in" || e.op == "notIn" {
+            for j in 0..e.lits.len() {
+                if !type_holds(t, e.lits[j].clone()) {
+                    return true
+                }
+            }
+        }
+        if e.op == "eq" || e.op == "neq" {
+            if !type_holds(t, e.lit.clone()) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn infer_concrete_from_uses(schema: Schema, uses: Vec<Expr>) -> FieldType {
+    for i in 0..uses.len() {
+        let e: Expr = uses[i].clone()
+        if (e.op == "eq" || e.op == "neq") && e.has_lit {
+            let t: FieldType = type_from_lit(e.lit.clone())
+            if !(t is .Value) {
+                return t
+            }
+        }
+        if e.op == "gt" || e.op == "gte" || e.op == "lt" || e.op == "lte" {
+            return .F64
+        }
+        if e.op == "check" {
+            if e.check is .Some(spec) {
+                let t: FieldType = checkop_type(spec, false)
+                if !(t is .Value) {
+                    return t
+                }
+            }
+        }
+        if e.op == "fieldInCond" {
+            if condition_elem_type(schema, e.condition) is .Some(elem) {
+                return elem
+            }
+        }
+    }
+    .Value
+}
+
+priv fn array_type_from_uses(uses: Vec<Expr>) -> FieldType {
+    let kind: str = "none"
+    for i in 0..uses.len() {
+        let e: Expr = uses[i].clone()
+        if e.op != "contains" {
+            continue
+        }
+        let cur: str = match e.lit.clone() {
+            .Str { .. } => "str"
+            .Num { .. } => "f64"
+            _ => "value"
+        }
+        if cur == "value" {
+            return .VecValue
+        }
+        if kind == "none" {
+            kind = cur
+        } else if kind != cur {
+            return .VecValue
+        }
+    }
+    if kind == "f64" {
+        .VecF64
+    } else {
+        .VecStr
+    }
+}
+
+pub fn infer_field_type(schema: Schema, f: FieldDef, uses: Vec<Expr>) -> FieldType {
+    if f.is_empty is .None {
+        if schema.validator_for(f.name) is .Some(v) {
+            let t: FieldType = checkop_type(v.spec, false)
+            if !(t is .Value) && !holds_json_value(schema.clone(), uses.clone(), t) {
+                return t
+            }
+            return .Value
+        }
+        for i in 0..schema.rules.len() {
+            if schema.rules[i].kind == "check" && schema.rules[i].targets.contains(f.name) {
+                if schema.rules[i].check is .Some(spec) {
+                    let t: FieldType = checkop_type(spec, true)
+                    if !(t is .Value) && !holds_json_value(schema.clone(), uses.clone(), t) {
+                        return t
+                    }
+                    return .Value
+                }
+            }
+        }
+        let inferred: FieldType = infer_concrete_from_uses(schema.clone(), uses.clone())
+        if inferred is .Value {
+            return .Value
+        }
+        if holds_json_value(schema, uses, inferred) {
+            return .Value
+        }
+        return inferred
+    }
+    let strategy: str = f.is_empty ?? "present"
+    if strategy == "array" {
+        return array_type_from_uses(uses)
+    }
+    if strategy == "object" {
+        return .Value
+    }
+    if strategy == "present" {
+        return .Value
+    }
+    if strategy == "string" || strategy == "number" || strategy == "boolean" {
+        let base: FieldType = if strategy == "string" {
+            .Str
+        } else if strategy == "number" {
+            .F64
+        } else {
+            .Bool
+        }
+        if holds_json_value(schema, uses, base) {
+            return .Value
+        }
+        return base
+    }
+    .Value
+}
+
+pub fn infer_fields(schema: Schema) -> Vec<FieldInfo> {
+    let out: Vec<FieldInfo> = []
+    let used: Vec<str> = []
+    for i in 0..schema.fields.len() {
+        let f: FieldDef = schema.fields[i].clone()
+        let ident: str = unique_snake(f.name, used)
+        used.push(ident.clone())
+        let uses: Vec<Expr> = field_uses(schema, f.name.clone())
+        let ftype: FieldType = infer_field_type(schema, f.clone(), uses)
+        let strategy: str = f.is_empty ?? "present"
+        out.push(FieldInfo {
+            json_name: f.name,
+            ident: ident,
+            ftype: ftype,
+            strategy: strategy,
+            required: f.required,
+        })
+    }
+    out
+}
+
+pub fn infer_conditions(schema: Schema) -> Vec<ConditionInfo> {
+    let out: Vec<ConditionInfo> = []
+    let used: Vec<str> = []
+    for i in 0..schema.conditions.len() {
+        let c: ConditionDef = schema.conditions[i].clone()
+        let ident: str = unique_snake(c.name, used)
+        used.push(ident.clone())
+        out.push(ConditionInfo {
+            json_name: c.name,
+            ident: ident,
+            ctype: condition_type_for(c.cond_type),
+        })
+    }
+    out
+}
+
+pub fn find_field(fields: Vec<FieldInfo>, json_name: str) -> Option<FieldInfo> {
+    for i in 0..fields.len() {
+        if fields[i].json_name == json_name {
+            return .Some(fields[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn field_position(fields: Vec<FieldInfo>, json_name: str) -> Option<u64> {
+    for i in 0..fields.len() {
+        if fields[i].json_name == json_name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn find_condition(conds: Vec<ConditionInfo>, json_name: str) -> Option<ConditionInfo> {
+    for i in 0..conds.len() {
+        if conds[i].json_name == json_name {
+            return .Some(conds[i].clone())
+        }
+    }
+    .None
+}

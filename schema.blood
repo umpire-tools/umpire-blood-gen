@@ -1,0 +1,138 @@
+namespace umpire_gen
+
+/// Lit is a JSON primitive literal carried from a schema expression.
+pub enum Lit {
+    Null
+    Bool { value: bool }
+    Num { value: f64 }
+    Str { value: str }
+}
+
+/// CheckSpec is a portable validator spec (top-level check rule, named
+/// validator, or inline check expression).
+pub struct CheckSpec {
+    pub op: str = ""
+    pub pattern: str = ""
+    pub has_pattern: bool = false
+    pub value: f64 = 0.0
+    pub has_value: bool = false
+    pub min: f64 = 0.0
+    pub has_min: bool = false
+    pub max: f64 = 0.0
+    pub has_max: bool = false
+}
+
+/// Expr is an expression DSL node.
+pub struct Expr {
+    pub op: str = ""
+    pub field: str = ""
+    pub condition: str = ""
+    pub lit: Lit = Lit.Null
+    pub has_lit: bool = false
+    pub lits: Vec<Lit> = []
+    pub exprs: Vec<Expr> = []
+    pub check: Option<CheckSpec> = .None
+}
+
+/// Dep is one requires dependency: a field name or a compiled expression.
+pub struct Dep {
+    pub field: str = ""
+    pub expr: Option<Expr> = .None
+}
+
+/// Branch is one named oneOf branch.
+pub struct Branch {
+    pub name: str = ""
+    pub fields: Vec<str> = []
+}
+
+/// BranchRules is one named eitherOf branch.
+pub struct BranchRules {
+    pub name: str = ""
+    pub rules: Vec<Rule> = []
+}
+
+/// Rule is one schema rule, normalized to the portable v1.2.0 runtime shape.
+pub struct Rule {
+    pub kind: str = ""
+    pub targets: Vec<str> = []
+    pub constraint: str = "enabled"
+    pub has_reason: bool = false
+    pub reason: str = ""
+    pub deps: Vec<Dep> = []
+    pub expr: Option<Expr> = .None
+    pub source: str = ""
+    pub group: str = ""
+    pub branches: Vec<Branch> = []
+    pub inner: Vec<Rule> = []
+    pub branch_rules: Vec<BranchRules> = []
+    pub check: Option<CheckSpec> = .None
+}
+
+/// FieldDef is one schema field declaration.
+pub struct FieldDef {
+    pub name: str = ""
+    pub required: bool = false
+    pub is_empty: Option<str> = .None
+}
+
+/// ConditionDef is one declared runtime condition.
+pub struct ConditionDef {
+    pub name: str = ""
+    pub cond_type: str = ""
+}
+
+/// ValidatorDef is a field-bound named validator.
+pub struct ValidatorDef {
+    pub field: str = ""
+    pub spec: CheckSpec = CheckSpec {}
+    pub has_error: bool = false
+    pub error: str = ""
+}
+
+/// ExcludedDef carries migration metadata that does not affect check output.
+pub struct ExcludedDef {
+    pub rule_type: str = ""
+    pub description: str = ""
+    pub field: Option<str> = .None
+}
+
+/// Schema is a parsed and validated Umpire v1.2.0 schema.
+pub struct Schema {
+    pub fields: Vec<FieldDef> = []
+    pub conditions: Vec<ConditionDef> = []
+    pub rules: Vec<Rule> = []
+    pub validators: Vec<ValidatorDef> = []
+    pub excluded: Vec<ExcludedDef> = []
+}
+
+pub fn Schema.field_index(s: Schema, name: str) -> Option<u64> {
+    for i in 0..s.fields.len() {
+        if s.fields[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn Schema.condition_index(s: Schema, name: str) -> Option<u64> {
+    for i in 0..s.conditions.len() {
+        if s.conditions[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn Schema.validator_for(s: Schema, field: str) -> Option<ValidatorDef> {
+    for i in 0..s.validators.len() {
+        if s.validators[i].field == field {
+            return .Some(s.validators[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn Rule.targets_field(r: Rule, field: str) -> bool {
+    r.targets.contains(field)
+}
